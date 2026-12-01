@@ -115,19 +115,122 @@ public enum ATLBagRepresentation: String, Sendable, CaseIterable, Hashable {
     }
 }
 
+/// What a source element that two sub-rules of the same rule both match gives.
+///
+/// Two rules that extend the same rule, directly or through other rules, can both match
+/// a source element, or the same tuple of source elements. Eclipse ATL then applies only
+/// the first of them that matches, trying the sub-rules of a rule that have a guard
+/// before those that have none, each in declaration order, and descending into the
+/// sub-rules of the one it applies. The raw value of each case is its spelling on a
+/// command line.
+public enum ATLSiblingRuleConflicts: String, Sendable, CaseIterable, Hashable {
+    /// The first matching sub-rule transforms the element, as in Eclipse ATL, and the run
+    /// reports a warning.
+    ///
+    /// The warning names the element, the sub-rules that match it and the rule they extend,
+    /// and says which sub-rule is applied. This is the default.
+    case warning
+
+    /// The run stops with an error naming two of the sub-rules and the element, before any
+    /// rule creates a target element.
+    ///
+    /// The error is ``ATLExecutionError/invalidOperation(_:)``, as for two unrelated rules
+    /// that match the same element.
+    case error
+}
+
+/// Which rule transforms a source element that a rule and a rule extending it both match.
+///
+/// A rule and the rules that extend it, directly or through other rules, can all match a
+/// source element, or the same tuple of source elements, and only one of them transforms
+/// it. Eclipse ATL usually applies the rule that extends the other, but tries a rule that
+/// has a guard and is not abstract before the rules extending it that have none, so that
+/// those rules never transform an element that it matches. The raw value of each case is
+/// its spelling on a command line.
+public enum ATLSubRulePrecedence: String, Sendable, CaseIterable, Hashable {
+    /// The rules are tried in the order of Eclipse ATL.
+    ///
+    /// For a rule that matches an element, the rules extending it that have a guard are
+    /// tried first, then the rule itself if it has a guard, then the rules extending it that
+    /// have none, and last the rule itself if it has none, each group in declaration order;
+    /// an abstract rule is never itself applied. The first of them that matches transforms
+    /// the element, and when it is a rule extending the other, the rules extending it are
+    /// tried in turn in the same way. A rule extending another without a guard therefore
+    /// never transforms an element that the other matches with its guard. This is the
+    /// default.
+    case eclipse
+
+    /// A rule that extends another always takes precedence over it, as in swift-atl 0.6.
+    ///
+    /// A rule transforms an element only when none of the rules extending it match the
+    /// element. Of several rules extending one rule that match it, those with a guard are
+    /// tried before those without one, each in declaration order, as under ``eclipse``.
+    case extendingRule = "extending-rule"
+}
+
+/// What a source element gives that an abstract rule matches but none of the rules
+/// extending it match.
+///
+/// Eclipse ATL tries the rules that extend a rule one after another and commits to the
+/// first that matches an element, whether it is abstract or not. An abstract rule is then
+/// never itself applied: only the rules extending it are tried in turn, so the element is
+/// transformed by none of the rules of that hierarchy when none of them match. The raw value
+/// of each case is its spelling on a command line.
+public enum ATLAbstractRuleMatching: String, Sendable, CaseIterable, Hashable {
+    /// An abstract rule is tried like any other rule, as in Eclipse ATL.
+    ///
+    /// Once an abstract rule matches an element, only the rules extending it can transform
+    /// the element, and the rules that would have been tried after the abstract rule are
+    /// not. This is the default.
+    case eclipse
+
+    /// An abstract rule none of whose sub-rules match an element is passed over.
+    ///
+    /// The rules that would have been tried after the abstract rule are tried next, as
+    /// though the abstract rule had not matched, so that one of them can transform the
+    /// element.
+    case skip
+}
+
+/// What a source element gives that an abstract rule matches when no rule extends that
+/// abstract rule.
+///
+/// Eclipse ATL matches such a rule like any other and creates its target elements, but has
+/// no way to apply it, so the transformation fails. The raw value of each case is its
+/// spelling on a command line.
+public enum ATLAbstractLeafRules: String, Sendable, CaseIterable, Hashable {
+    /// The run stops with an error naming the rule and the element, before any rule creates
+    /// a target element, much as Eclipse ATL fails.
+    ///
+    /// The error is ``ATLExecutionError/invalidOperation(_:)``. A rule that matches no
+    /// element does not stop the run. This is the default.
+    case error
+
+    /// An abstract rule that no rule extends never matches, so it transforms nothing.
+    case ignore
+}
+
 /// Options that choose between the current behaviour of ATL processing and the
 /// behaviour of swift-atl 0.6.
 ///
 /// Each property selects one behaviour. The default options, also available as
 /// ``standard``, give the current behaviour; ``legacy`` gives the behaviour of
 /// swift-atl 0.6. APIs that existed in swift-atl 0.6 and take no options use
-/// ``legacy``.
+/// ``legacy``. Under ``standard``, a rule and the rules extending it are tried in the order
+/// of Eclipse ATL; under ``legacy``, a rule extending another always takes precedence over
+/// it, and ``subRulePrecedence`` chooses between the two. Both presets report two sub-rules
+/// that match the same element with a warning; ``siblingRuleConflicts`` makes that an
+/// error:
 ///
 /// ```swift
 /// let parser = ATLParser(options: .standard)
 /// let module = try await parser.parse(url)
 /// let xmi = try ATLXMISerializer(options: ATLOptions(collectionRangeEncoding: .portable))
 ///     .serialize(module)
+/// var strict = ATLOptions.standard
+/// strict.siblingRuleConflicts = .error
+/// try await ATLVirtualMachine(module: module, options: strict)
+///     .execute(sources: ["IN": source], targets: ["OUT": target])
 /// ```
 public struct ATLOptions: Sendable, Hashable {
     /// Whether ATL source may write integer ranges in collection literals.
@@ -148,6 +251,38 @@ public struct ATLOptions: Sendable, Hashable {
     /// produce Bags as this selects.
     public var bagRepresentation: ATLBagRepresentation
 
+    /// What a source element that two sub-rules of the same rule both match gives.
+    ///
+    /// The virtual machine and the incremental transformation that are given the options
+    /// apply the first matching sub-rule with a warning, or stop with an error, as this
+    /// selects. Two rules that do not extend the same rule and match the same element are
+    /// an error whatever this selects.
+    public var siblingRuleConflicts: ATLSiblingRuleConflicts
+
+    /// Which rule transforms a source element that a rule and a rule extending it both match.
+    ///
+    /// The virtual machine and the incremental transformation that are given the options
+    /// choose between a rule and the rules extending it as this selects. This also decides
+    /// which sub-rules of one rule compete for an element, and so which of them
+    /// ``siblingRuleConflicts`` reports: under ``ATLSubRulePrecedence/eclipse``, the rules
+    /// without a guard that extend a matching rule with one do not compete.
+    public var subRulePrecedence: ATLSubRulePrecedence
+
+    /// What a source element gives that an abstract rule matches but none of the rules
+    /// extending it match.
+    ///
+    /// The virtual machine and the incremental transformation that are given the options
+    /// let the abstract rule keep the rules tried after it from transforming the element, or
+    /// pass over it, as this selects.
+    public var abstractRuleMatching: ATLAbstractRuleMatching
+
+    /// What a source element gives that an abstract rule matches when no rule extends that
+    /// abstract rule.
+    ///
+    /// The virtual machine and the incremental transformation that are given the options
+    /// stop the run with an error, or let the abstract rule match nothing, as this selects.
+    public var abstractLeafRules: ATLAbstractLeafRules
+
     /// Creates a set of options.
     ///
     /// - Parameters:
@@ -155,23 +290,43 @@ public struct ATLOptions: Sendable, Hashable {
     ///   - collectionRangeEncoding: How collection ranges are written to XMI.
     ///   - integerDivision: What the `/` operator yields for two Integer operands.
     ///   - bagRepresentation: What a Bag value is when ATL expressions evaluate.
+    ///   - siblingRuleConflicts: What a source element that two sub-rules of the same rule
+    ///     both match gives.
+    ///   - subRulePrecedence: Which rule transforms a source element that a rule and a rule
+    ///     extending it both match.
+    ///   - abstractRuleMatching: What a source element gives that an abstract rule matches
+    ///     but none of the rules extending it match.
+    ///   - abstractLeafRules: What a source element gives that an abstract rule matches when
+    ///     no rule extends that abstract rule.
     public init(
         collectionRangeSyntax: ATLCollectionRangeSyntax = .ocl,
         collectionRangeEncoding: ATLCollectionRangeEncoding = .collectionRange,
         integerDivision: ATLIntegerDivision = .real,
-        bagRepresentation: ATLBagRepresentation = .bag
+        bagRepresentation: ATLBagRepresentation = .bag,
+        siblingRuleConflicts: ATLSiblingRuleConflicts = .warning,
+        subRulePrecedence: ATLSubRulePrecedence = .eclipse,
+        abstractRuleMatching: ATLAbstractRuleMatching = .eclipse,
+        abstractLeafRules: ATLAbstractLeafRules = .error
     ) {
         self.collectionRangeSyntax = collectionRangeSyntax
         self.collectionRangeEncoding = collectionRangeEncoding
         self.integerDivision = integerDivision
         self.bagRepresentation = bagRepresentation
+        self.siblingRuleConflicts = siblingRuleConflicts
+        self.subRulePrecedence = subRulePrecedence
+        self.abstractRuleMatching = abstractRuleMatching
+        self.abstractLeafRules = abstractLeafRules
     }
 
     /// The current behaviour, which the default initialiser also gives.
     ///
     /// Collection literals accept OCL integer ranges, ranges are written to XMI
-    /// as OCL collection ranges, `/` divides two Integers into a Real, and Bags are
-    /// a collection kind of their own.
+    /// as OCL collection ranges, `/` divides two Integers into a Real, Bags are
+    /// a collection kind of their own, a rule and the rules extending it are tried in the
+    /// order of Eclipse ATL, and the first of two sub-rules that match the same element
+    /// transforms it, with a warning. An abstract rule that matches an element keeps the rules
+    /// tried after it from transforming the element, and an abstract rule that no rule
+    /// extends stops the run once it matches, as in Eclipse ATL.
     public static let standard = ATLOptions()
 
     /// The behaviour of swift-atl 0.6.
@@ -179,9 +334,15 @@ public struct ATLOptions: Sendable, Hashable {
     /// Collection ranges are rejected as syntax errors, as swift-atl 0.6 rejected them.
     /// Ranges built in code are written to XMI as OCL collection ranges, because
     /// swift-atl 0.6 had no ranges that it could write. `/` truncates the quotient of
-    /// two Integers to an Integer, and Bags are Sequences.
+    /// two Integers to an Integer, Bags are Sequences, and a rule that extends another
+    /// always takes precedence over it. An abstract rule none of whose sub-rules match an
+    /// element is passed over, and an abstract rule that no rule extends transforms nothing.
+    /// As swift-atl 0.6 did not stop a run for two
+    /// sub-rules that match the same element, the first of them transforms it, with a
+    /// warning, as under ``standard``.
     public static let legacy = ATLOptions(
-        collectionRangeSyntax: .eclipse, integerDivision: .truncating, bagRepresentation: .sequence)
+        collectionRangeSyntax: .eclipse, integerDivision: .truncating, bagRepresentation: .sequence,
+        subRulePrecedence: .extendingRule, abstractRuleMatching: .skip, abstractLeafRules: .ignore)
 
     /// Creates the options that a choice of semantics selects.
     ///

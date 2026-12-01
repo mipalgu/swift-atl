@@ -15,7 +15,12 @@ import Foundation
 /// and as arguments of `oclIsKindOf`, `oclIsTypeOf` and `oclAsType`. A type name
 /// may be qualified with a metamodel name (`MM!Class`) and may carry type
 /// arguments (`Sequence(Integer)`); only the unqualified base name takes part
-/// in matching.
+/// in matching. A tuple conforms to `TupleType(...)`, whatever its parts, and to `Tuple`,
+/// the name of its type.
+///
+/// Ecore's `EObject` is the supertype of every class. `MM!EObject` names it unless the
+/// metamodel `MM`, other than Ecore itself, declares a class of its own called `EObject`,
+/// which is then a class like any other.
 enum ATLTypeMatching {
 
     /// The distance assigned to the top type `OclAny`, which is less specific than any other match.
@@ -36,17 +41,52 @@ enum ATLTypeMatching {
         return name.trimmingCharacters(in: .whitespaces)
     }
 
+    /// Ecore's `EObject`, the supertype of every class.
+    static var universalEObject: EClass { EcorePackage.metaClass(.eObject) }
+
+    /// Whether a class is Ecore's `EObject`, the supertype of every class.
+    ///
+    /// A class called `EObject` that a metamodel declares for itself is not.
+    /// ``EClass/isEObject`` decides.
+    ///
+    /// - Parameter eClass: The class to test.
+    /// - Returns: `true` when `eClass` is Ecore's `EObject`.
+    static func isUniversal(_ eClass: EClass) -> Bool {
+        eClass.isEObject
+    }
+
+    /// Looks up the class that a metamodel name and a class name denote.
+    ///
+    /// `EObject` denotes Ecore's `EObject` in Ecore itself and in every metamodel that
+    /// declares no classifier of that name.
+    ///
+    /// - Parameters:
+    ///   - name: The unqualified name of the class.
+    ///   - metamodel: The metamodel that qualifies the name.
+    /// - Returns: The class, or `nil` when the metamodel has no class of that name.
+    static func eClass(named name: String, in metamodel: EPackage) -> EClass? {
+        let isEObject = name == EcoreClassifier.eObject.rawValue
+        if isEObject && metamodel.nsURI == EcorePackage.nsURI { return universalEObject }
+        if let eClass = metamodel.getClassifier(name) as? EClass { return eClass }
+        return isEObject && metamodel.getClassifier(name) == nil ? universalEObject : nil
+    }
+
     /// Measures how far a value's type is from a named type.
     ///
     /// The distance is zero when the value's own type is the named type, grows by
     /// one for each step up the supertype hierarchy, and is ``anyDistance`` for
-    /// `OclAny`. Contextual helper dispatch selects the smallest distance.
+    /// `OclAny`. Ecore's `EObject` is a supertype of every model object, one step beyond
+    /// its most distant other supertype. Contextual helper dispatch selects the smallest
+    /// distance.
     ///
     /// - Parameters:
     ///   - value: The value, or `nil` for the undefined value.
     ///   - typeName: The (possibly qualified) type name.
+    ///   - declaredEObject: Whether a type name `EObject` names a class that its metamodel
+    ///     declares for itself rather than Ecore's `EObject`; see
+    ///     ``ATLModule/declaresOwnEObject(_:)``.
     /// - Returns: The distance, or `nil` when the value does not conform to the type.
-    static func distance(of value: (any EcoreValue)?, to typeName: String) -> Int? {
+    static func distance(of value: (any EcoreValue)?, to typeName: String, declaredEObject: Bool = false) -> Int? {
         let name = baseName(typeName)
 
         guard let value else {
@@ -57,7 +97,7 @@ enum ATLTypeMatching {
 
         if let object = value as? any EObject {
             guard let eClass = object.eClass as? EClass else { return nil }
-            return classDistance(of: eClass, to: name)
+            return classDistance(of: eClass, to: name, declaredEObject: declaredEObject)
         }
         return primitiveOrCollectionDistance(of: value, to: name)
     }
@@ -67,9 +107,11 @@ enum ATLTypeMatching {
     /// - Parameters:
     ///   - value: The value to test.
     ///   - typeName: The (possibly qualified) type name.
+    ///   - declaredEObject: Whether a type name `EObject` names a class that its metamodel
+    ///     declares for itself rather than Ecore's `EObject`.
     /// - Returns: `true` when the value is of the type or of a subtype.
-    static func isKind(_ value: (any EcoreValue)?, of typeName: String) -> Bool {
-        distance(of: value, to: typeName) != nil
+    static func isKind(_ value: (any EcoreValue)?, of typeName: String, declaredEObject: Bool = false) -> Bool {
+        distance(of: value, to: typeName, declaredEObject: declaredEObject) != nil
     }
 
     /// Whether the value's own type is exactly the named type.
@@ -77,9 +119,11 @@ enum ATLTypeMatching {
     /// - Parameters:
     ///   - value: The value to test.
     ///   - typeName: The (possibly qualified) type name.
+    ///   - declaredEObject: Whether a type name `EObject` names a class that its metamodel
+    ///     declares for itself rather than Ecore's `EObject`.
     /// - Returns: `true` when the value's type, and no supertype, is the named type.
-    static func isType(_ value: (any EcoreValue)?, of typeName: String) -> Bool {
-        distance(of: value, to: typeName) == 0
+    static func isType(_ value: (any EcoreValue)?, of typeName: String, declaredEObject: Bool = false) -> Bool {
+        distance(of: value, to: typeName, declaredEObject: declaredEObject) == 0
     }
 
     /// The name of the type of a value, as reported by `oclType()` for non-model values.
@@ -95,28 +139,75 @@ enum ATLTypeMatching {
         case is Bool: return ATLLanguage.PrimitiveType.boolean.rawValue
         case let collection? where ATLCollections.isCollection(collection):
             return ATLCollections.kind(of: collection)?.rawValue ?? ATLLanguage.SpecialType.collection
+        case is ATLTupleValue: return ATLLanguage.tupleLiteral
         case let object as any EObject: return (object.eClass as? EClass)?.name ?? ATLLanguage.SpecialType.any
         default: return ATLLanguage.SpecialType.any
+        }
+    }
+
+    /// Whether instances of a class are instances of another class.
+    ///
+    /// A class conforms to itself, to each of its supertypes and to Ecore's `EObject`.
+    /// As ATL names types by metamodel and class name, a class also conforms to a class
+    /// that has the name of the class or of one of its supertypes.
+    ///
+    /// - Parameters:
+    ///   - eClass: The class to test, such as the class of a source element.
+    ///   - type: The class to test against, such as the type of a source pattern.
+    /// - Returns: `true` when instances of `eClass` are instances of `type`.
+    static func conforms(_ eClass: EClass, to type: EClass) -> Bool {
+        if type.isEObject || eClass.id == type.id || eClass.name == type.name { return true }
+        return eClass.allSuperTypes.contains { $0.id == type.id || $0.name == type.name }
+    }
+
+    /// Whether instances of a class are instances of another class, by class identity.
+    ///
+    /// A class is a subclass of itself, of each of its supertypes and of Ecore's `EObject`.
+    /// Unlike ``conforms(_:to:)``, classes of the same name are not taken to be the same.
+    ///
+    /// - Parameters:
+    ///   - eClass: The class of an object.
+    ///   - type: The class to test against.
+    /// - Returns: `true` when instances of `eClass` are instances of `type`.
+    static func isInstance(of eClass: EClass, of type: EClass) -> Bool {
+        eClass.conforms(to: type)
+    }
+
+    /// The instances of a class in a model, in document order.
+    ///
+    /// - Parameters:
+    ///   - type: The class whose instances to list.
+    ///   - resource: The model to search.
+    /// - Returns: The objects of `resource` whose class conforms to `type`.
+    static func instances(of type: EClass, in resource: Resource) async -> [any EObject] {
+        await resource.getAllObjectsIncludingContents().filter { object in
+            (object.eClass as? EClass).map { conforms($0, to: type) } ?? false
         }
     }
 
     // MARK: - Private
 
     /// Breadth-first search up the supertype hierarchy.
-    private static func classDistance(of eClass: EClass, to name: String) -> Int? {
+    ///
+    /// Ecore's `EObject` lies one level beyond the most distant other supertype, so that
+    /// every other supertype is nearer. A class called `EObject` that a metamodel declares
+    /// for itself is found like any other class.
+    private static func classDistance(of eClass: EClass, to name: String, declaredEObject: Bool) -> Int? {
+        let toEObject = name == EcoreClassifier.eObject.rawValue && !declaredEObject
+        if isUniversal(eClass) { return toEObject ? 0 : nil }
         var level: [EClass] = [eClass]
         var visited: Set<String> = []
         var distance = 0
         while !level.isEmpty {
-            if level.contains(where: { $0.name == name }) { return distance }
+            if !toEObject, level.contains(where: { $0.name == name }) { return distance }
             var next: [EClass] = []
             for current in level where visited.insert(current.name).inserted {
-                next.append(contentsOf: current.eSuperTypes)
+                next.append(contentsOf: current.eSuperTypes.filter { !isUniversal($0) })
             }
             level = next
             distance += 1
         }
-        return nil
+        return toEObject ? min(distance, anyDistance - 1) : nil
     }
 
     private static func primitiveOrCollectionDistance(of value: any EcoreValue, to name: String)
@@ -135,6 +226,8 @@ enum ATLTypeMatching {
             return name == Primitive.real.rawValue ? 1 : nil
         case is Double:
             return name == Primitive.real.rawValue ? 0 : nil
+        case is ATLTupleValue:
+            return name == ATLLanguage.tupleLiteral || name == ATLLanguage.SpecialType.tuple ? 0 : nil
         default:
             guard let kind = ATLCollections.kind(of: value) else { return nil }
             if name == kind.rawValue { return 0 }

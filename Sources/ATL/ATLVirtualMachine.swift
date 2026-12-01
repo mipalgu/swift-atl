@@ -127,8 +127,8 @@ public final class ATLVirtualMachine {
 
     /// How transformations executed by this machine read features that the model leaves unset.
     ///
-    /// ``UnsetFeatureReads/defaults`` gives the default value of the feature, as the
-    /// Eclipse Modeling Framework does. ``UnsetFeatureReads/undefined`` gives `OclUndefined`.
+    /// [`UnsetFeatureReads/defaults`](https://mipalgu.github.io/swift-ecore/documentation/ecore/unsetfeaturereads/defaults/) gives the default value of the feature, as the
+    /// Eclipse Modeling Framework does. [`UnsetFeatureReads/undefined`](https://mipalgu.github.io/swift-ecore/documentation/ecore/unsetfeaturereads/undefined/) gives `OclUndefined`.
     /// The mode is fixed when the machine is created.
     public let unsetFeatureReads: UnsetFeatureReads
 
@@ -143,12 +143,16 @@ public final class ATLVirtualMachine {
     /// The monitor of the run in progress, if any.
     private var monitor: ATLRunMonitor?
 
-    /// The number of times the last run compared two matches to decide whether a rule
-    /// extending another hides one of them.
+    /// The number of times the last run examined a match to decide whether the match of a
+    /// related rule takes precedence over it.
     ///
-    /// Each comparison looks at one other match of the same source elements, so the
-    /// count grows with the number of matches rather than with its square.
+    /// Each examination looks at one match with the same identity, so the count grows
+    /// with the number of matches rather than with its square.
     private(set) var hidingComparisons = 0
+
+    /// The warnings of the last run about sub-rules of one rule that make the same match,
+    /// in the order of the matches made.
+    private(set) var siblingWarnings: [String] = []
 
     /// In refining mode, the target model that refines each source model, by source model name.
     private var refiningTargets: [String: String] = [:]
@@ -167,6 +171,15 @@ public final class ATLVirtualMachine {
         set { executionContext.fileOutput = newValue }
     }
 
+    /// The clock that `thisModule.getCurrentTime()` reads.
+    ///
+    /// The default, ``ATLClock/system``, gives the current time. The clock applies to every
+    /// later run.
+    public var clock: ATLClock {
+        get { executionContext.clock }
+        set { executionContext.clock = newValue }
+    }
+
     // MARK: - Initialisation
 
     /// Creates a virtual machine that evaluates expressions as swift-atl 0.6 did.
@@ -178,8 +191,8 @@ public final class ATLVirtualMachine {
     ///   - module: The ATL module to execute
     ///   - enableDebugging: Whether to enable debug output for systematic tracing
     ///   - unsetFeatureReads: How navigation reads a feature that the model leaves unset.
-    ///     The default, ``UnsetFeatureReads/defaults``, gives the feature's default value as
-    ///     the Eclipse Modeling Framework does; ``UnsetFeatureReads/undefined`` gives
+    ///     The default, [`UnsetFeatureReads/defaults`](https://mipalgu.github.io/swift-ecore/documentation/ecore/unsetfeaturereads/defaults/), gives the feature's default value as
+    ///     the Eclipse Modeling Framework does; [`UnsetFeatureReads/undefined`](https://mipalgu.github.io/swift-ecore/documentation/ecore/unsetfeaturereads/undefined/) gives
     ///     `OclUndefined` instead.
     ///   - nativeHelpers: Helpers implemented in Swift that the transformation can call.
     ///     They take precedence over module helpers of the same name; see ``ATLNativeHelper``.
@@ -210,8 +223,8 @@ public final class ATLVirtualMachine {
     ///     Integers into a Real.
     ///   - enableDebugging: Whether to enable debug output for systematic tracing.
     ///   - unsetFeatureReads: How navigation reads a feature that the model leaves unset.
-    ///     The default, ``UnsetFeatureReads/defaults``, gives the feature's default value as
-    ///     the Eclipse Modeling Framework does; ``UnsetFeatureReads/undefined`` gives
+    ///     The default, [`UnsetFeatureReads/defaults`](https://mipalgu.github.io/swift-ecore/documentation/ecore/unsetfeaturereads/defaults/), gives the feature's default value as
+    ///     the Eclipse Modeling Framework does; [`UnsetFeatureReads/undefined`](https://mipalgu.github.io/swift-ecore/documentation/ecore/unsetfeaturereads/undefined/) gives
     ///     `OclUndefined` instead.
     ///   - nativeHelpers: Helpers implemented in Swift that the transformation can call.
     ///     They take precedence over module helpers of the same name; see ``ATLNativeHelper``.
@@ -281,8 +294,10 @@ public final class ATLVirtualMachine {
     /// - Throws: ATL execution errors for transformation failures, including
     ///   ``ATLExecutionError/missingParameter(_:)`` for a required parameter without a value
     ///   and ``ATLExecutionError/invalidOperation(_:)`` when, in refining mode, the target
-    ///   models cannot be paired with the source models, or when a rule drops its matched
-    ///   element outside refining mode or is extended by another rule
+    ///   models cannot be paired with the source models, when a rule drops its matched
+    ///   element outside refining mode or is extended by another rule, or when two matched
+    ///   rules match the same source element or bind the same tuple of source elements to
+    ///   the same variables
     ///
     /// - Note: Source and target model aliases must match the module's metamodel specifications.
     ///   In refining mode each target model starts as a copy of its source model, as the
@@ -308,7 +323,7 @@ public final class ATLVirtualMachine {
     /// Navigation reads an unset single-valued attribute as its default value
     /// literal or, without one, as the default of its type (`false` or zero), as
     /// the Eclipse Modeling Framework does; unset strings and references read as
-    /// `OclUndefined`. A machine created with ``UnsetFeatureReads/undefined``
+    /// `OclUndefined`. A machine created with [`UnsetFeatureReads/undefined`](https://mipalgu.github.io/swift-ecore/documentation/ecore/unsetfeaturereads/undefined/)
     /// instead reads every unset feature as `OclUndefined`; see
     /// ``unsetFeatureReads``.
     ///
@@ -341,6 +356,7 @@ public final class ATLVirtualMachine {
 
         statistics.reset()
         hidingComparisons = 0
+        siblingWarnings = []
         let startTime = Date()
 
         // Validate model aliases against module specifications
@@ -531,22 +547,14 @@ public final class ATLVirtualMachine {
     /// - Returns: The non-abstract matched rules with their inheritance resolved
     /// - Throws: ATL execution errors for invalid `extends` relationships
     func effectiveMatchedRules() throws -> [ATLEffectiveMatchedRule] {
-        return try ATLRuleInheritance.effectiveRules(for: module.matchedRules) { sub, base in
+        return try ATLRuleInheritance.effectiveRules(
+            for: module.matchedRules, abstractRuleMatching: options.abstractRuleMatching,
+            abstractLeafRules: options.abstractLeafRules
+        ) { sub, base in
             let subClass = try self.sourceClass(forType: sub.type).eClass
             let baseClass = try self.sourceClass(forType: base.type).eClass
-            return Self.conforms(subClass, to: baseClass)
+            return ATLTypeMatching.conforms(subClass, to: baseClass)
         }
-    }
-
-    /// Decides whether a class is the same as, or a subtype of, another class.
-    ///
-    /// - Parameters:
-    ///   - candidate: The potential subtype
-    ///   - base: The potential supertype
-    /// - Returns: `true` if `candidate` conforms to `base`
-    static func conforms(_ candidate: EClass, to base: EClass) -> Bool {
-        if candidate.name == base.name { return true }
-        return candidate.eSuperTypes.contains { conforms($0, to: base) }
     }
 
     /// Looks up the class and source model named by a qualified source type.
@@ -574,7 +582,7 @@ public final class ATLVirtualMachine {
         guard let sourceMetamodel = module.sourceMetamodels[modelAlias] else {
             throw ATLExecutionError.invalidOperation("Source metamodel '\(modelAlias)' not found")
         }
-        guard let eClass = sourceMetamodel.getClassifier(sourceClassName) as? EClass else {
+        guard let eClass = ATLTypeMatching.eClass(named: sourceClassName, in: sourceMetamodel) else {
             throw ATLExecutionError.typeError(
                 "Class '\(sourceClassName)' not found in metamodel '\(metamodelName)'"
             )
@@ -584,12 +592,21 @@ public final class ATLVirtualMachine {
 
     /// Matches all rules against the source models and creates their target elements.
     ///
-    /// A source element matched by both a rule and a rule extending it is
-    /// transformed by the extending rule only.
+    /// A source element matched by both a rule and a rule extending it is transformed by
+    /// only one of them, as ``ATLOptions/subRulePrecedence`` selects. Of two rules extending
+    /// the same rule that both match an element, the first that Eclipse ATL tries
+    /// transforms it, with a warning, unless ``ATLOptions/siblingRuleConflicts`` makes that
+    /// an error; see
+    /// ``ATLMatchSelection``. Any other two matches with the same ``ATLMatchIdentity``
+    /// are an error, as in Eclipse ATL, because a source element resolves to the target
+    /// element of the one rule that transforms it: two rules that match the same element,
+    /// or that bind the same elements to the same variables of their source patterns, in
+    /// whatever order they declare them.
     ///
     /// - Parameter rules: The effective matched rules
     /// - Returns: The matches, in rule and source element order
-    /// - Throws: ATL execution errors for rule execution failures
+    /// - Throws: ``ATLExecutionError/invalidOperation(_:)`` when two rules match the same
+    ///   source elements, and ATL execution errors for rule execution failures
     private func matchRules(_ rules: [ATLEffectiveMatchedRule]) async throws -> [PendingMatch] {
         let monitor = self.monitor ?? ATLRunMonitor(handler: nil)
         var candidates: [MatchCandidate] = []
@@ -600,28 +617,90 @@ public final class ATLVirtualMachine {
             if debug {
                 print("[ATL] Matching rule: \(rule.rule.name)")
             }
-            statistics.rulesExecuted += 1
+            if !rule.rule.isAbstract { statistics.rulesExecuted += 1 }
             candidates.append(contentsOf: try await matchingCandidates(for: rule))
         }
 
         monitor.report(.matching, completed: rules.count, total: rules.count)
-        // Only candidates for the same source elements can hide each other
-        let sourceIDs = candidates.map(\.sourceIDs)
-        let sameSources = Dictionary(grouping: candidates.indices) { sourceIDs[$0] }
+        try await monitor.checkpoint()
+        let selection: ATLMatchSelection
+        do {
+            selection = try ATLMatchSelection(
+                rules: candidates.map(\.rule), identities: candidates.map { $0.rule.matchIdentity(of: $0.sourceIDs) },
+                declarationOrder: ruleDeclarationOrder, conflicts: options.siblingRuleConflicts,
+                precedence: options.subRulePrecedence)
+        } catch {
+            throw Self.severalRulesError(
+                first: error.first, second: error.second, match: candidates[error.position])
+        }
+        hidingComparisons += selection.comparisons
+        if let leaf = selection.abstractLeaves.first {
+            throw Self.abstractLeafError(match: candidates[leaf])
+        }
+        siblingWarnings = selection.choices.map { Self.siblingWarning($0, match: candidates[$0.position]) }
+        for warning in siblingWarnings { executionContext.reportWarning(warning) }
         var matches: [PendingMatch] = []
-        for (position, candidate) in candidates.enumerated() {
+        for position in selection.selected {
             try await monitor.checkpoint()
-            let name = candidate.rule.rule.name
-            let isHidden = (sameSources[sourceIDs[position]] ?? []).contains { other in
-                hidingComparisons += 1
-                let rule = candidates[other].rule
-                return rule.rule.name != name && rule.chainNames.contains(name)
-            }
-            if !isHidden {
-                matches.append(try await createTargets(for: candidate))
-            }
+            matches.append(try await createTargets(for: candidates[position]))
         }
         return matches
+    }
+
+    /// The position of each matched rule of the module, abstract rules included, by name.
+    var ruleDeclarationOrder: [String: Int] {
+        Dictionary(module.matchedRules.enumerated().map { ($1.name, $0) }) { first, _ in first }
+    }
+
+    /// The error for source elements that two matched rules match.
+    ///
+    /// The error names the matched element of a rule with one source pattern element, and
+    /// each matched element with the variable it is bound to for a rule with several.
+    ///
+    /// - Parameters:
+    ///   - first: The name of the rule that matched the elements first.
+    ///   - second: The name of the other rule.
+    ///   - match: The match of the other rule.
+    /// - Returns: The error, naming both rules and the elements.
+    static func severalRulesError(first: String, second: String, match: MatchCandidate)
+        -> ATLExecutionError
+    {
+        ATLExecutionError.invalidOperation(
+            ATLExecutionMessage.severalRules(elements: matchedElements(of: match), first: first, second: second))
+    }
+
+    /// The error for a match of an abstract rule that no rule extends.
+    ///
+    /// - Parameter match: The match of the abstract rule.
+    /// - Returns: The error, naming the rule and the elements.
+    static func abstractLeafError(match: MatchCandidate) -> ATLExecutionError {
+        ATLExecutionError.invalidOperation(
+            ATLExecutionMessage.abstractRuleWithoutSubRules(match.rule.rule.name, elements: matchedElements(of: match)))
+    }
+
+    /// The warning for sub-rules of one rule that make the same match.
+    ///
+    /// - Parameters:
+    ///   - choice: The sub-rules and the one of them that is applied.
+    ///   - match: The match that is made.
+    /// - Returns: The warning, naming the sub-rules, the rule they extend, the elements and
+    ///   the sub-rule that is applied.
+    static func siblingWarning(_ choice: ATLSiblingChoice, match: MatchCandidate) -> String {
+        ATLExecutionMessage.siblingRules(
+            elements: matchedElements(of: match), parent: choice.parent, siblings: choice.siblings,
+            applied: choice.applied)
+    }
+
+    /// The text of the elements of a match, as messages name them.
+    ///
+    /// - Parameter match: The match.
+    /// - Returns: The text of the element of a rule with one source pattern element, or each
+    ///   element with the variable it is bound to for a rule with several.
+    private static func matchedElements(of match: MatchCandidate) -> String {
+        let sources = match.sources.map { ATLValueText.render($0) }
+        guard sources.count != 1 else { return sources[0] }
+        let variables = match.rule.rule.sourcePatterns.map(\.variableName)
+        return ATLExecutionMessage.boundSourceElements(zip(variables, sources).map { (variable: $0, element: $1) })
     }
 
     /// Finds the source element tuples that satisfy a rule's source patterns and guards.
@@ -636,7 +715,7 @@ public final class ATLVirtualMachine {
             guard let resource = executionContext.getSource(alias) else {
                 throw ATLExecutionError.invalidOperation("Source model '\(alias)' not found")
             }
-            instanceLists.append(await resource.getAllInstancesOf(eClass))
+            instanceLists.append(await ATLTypeMatching.instances(of: eClass, in: resource))
         }
 
         var tuples: [[any EObject]] = [[]]
@@ -713,14 +792,15 @@ public final class ATLVirtualMachine {
 
     /// Binds the source pattern variables of a rule and the rules it extends.
     ///
+    /// Each rule of the chain sees the elements under its own variable names; see
+    /// ``ATLEffectiveMatchedRule/sourceBindings(of:)``.
+    ///
     /// - Parameters:
     ///   - rule: The rule whose variables are bound
     ///   - sources: The source elements, in source pattern order
     func bindSourceVariables(of rule: ATLEffectiveMatchedRule, sources: [any EObject]) {
-        for member in rule.chain {
-            for (pattern, element) in zip(member.sourcePatterns, sources) {
-                executionContext.setVariable(pattern.variableName, value: element)
-            }
+        for (name, element) in rule.sourceBindings(of: sources) {
+            executionContext.setVariable(name, value: element)
         }
     }
 
@@ -740,12 +820,8 @@ public final class ATLVirtualMachine {
         defer { executionContext.popScope() }
 
         bindSourceVariables(of: rule, sources: candidate.sources)
-        var variables: [(name: String, value: (any EcoreValue)?)] = []
-        for member in rule.chain {
-            for (pattern, element) in zip(member.sourcePatterns, candidate.sources) {
-                variables.append((pattern.variableName, element))
-            }
-        }
+        var variables: [(name: String, value: (any EcoreValue)?)] = rule.sourceBindings(of: candidate.sources)
+            .map { ($0.name, $0.value) }
         let journalled = incrementalJournal != nil
         if journalled { executionContext.dependencyRecorder.begin() }
         do {
@@ -781,7 +857,8 @@ public final class ATLVirtualMachine {
                 targetElements: targetIDs,
                 additionalSourceElements: Array(ids.dropFirst()),
                 targetNames: rule.targetPatterns.map(\.variableName),
-                kind: .matched
+                kind: .matched,
+                sourceNames: rule.identityVariables
             ))
         statistics.traceLinksCreated += 1
         if journalled {
@@ -951,34 +1028,28 @@ public final class ATLVirtualMachine {
 
     /// Evaluates a property binding and assigns its value to a target element.
     ///
-    /// A binding that cannot be evaluated yet is retried once all rules have
-    /// been applied.
+    /// A binding whose expression cannot be evaluated yet is retried once all rules
+    /// have been applied. A value that cannot be assigned to the feature stops the run.
     ///
     /// - Parameters:
     ///   - binding: The binding to apply
     ///   - element: The target element to configure
     ///   - ordinal: The position of the binding among the bindings of its target pattern
-    /// - Throws: ``ATLExecutionError/invalidEnumerationLiteral(_:)`` when the value is
-    ///   not a literal of the enumeration the feature is typed by
+    /// - Throws: The errors of ``ATLExecutionContext/assignFeature(on:feature:value:)``, such as
+    ///   ``ATLExecutionError/invalidEnumerationLiteral(_:)`` when the value is not a literal
+    ///   of the enumeration the feature is typed by and ``ATLExecutionError/typeError(_:)``
+    ///   when the value does not have the primitive Ecore type of the attribute
     func applyBinding(_ binding: ATLPropertyBinding, to element: any EObject, ordinal: Int = 0) async throws {
         let journalled = incrementalJournal != nil
         if journalled { executionContext.dependencyRecorder.begin() }
+        let value: (any EcoreValue)?
         do {
-            let value = try await binding.expression.evaluate(in: executionContext)
-            try await executionContext.assignFeature(
-                on: element, feature: binding.property, value: value)
-            if journalled {
-                incrementalJournal?.bindings.append(
-                    ATLIncrementalJournal.BindingRecord(
-                        targetID: element.id, ordinal: ordinal,
-                        dependencies: executionContext.dependencyRecorder.end()))
-            }
+            value = try await binding.expression.evaluate(in: executionContext)
         } catch {
             if journalled {
                 executionContext.noteIncrementalHazard(ATLIncrementalHazard.deferredBinding)
                 executionContext.dependencyRecorder.end()
             }
-            if case ATLExecutionError.invalidEnumerationLiteral = error { throw error }
             if debug {
                 print(
                     "[ATL DEBUG] Binding evaluation failed for property '\(binding.property)': \(error)"
@@ -990,6 +1061,20 @@ public final class ATLVirtualMachine {
                 property: binding.property,
                 expression: binding.expression
             )
+            return
+        }
+        do {
+            try await executionContext.assignFeature(
+                on: element, feature: binding.property, value: value)
+        } catch {
+            if journalled { executionContext.dependencyRecorder.end() }
+            throw error
+        }
+        if journalled {
+            incrementalJournal?.bindings.append(
+                ATLIncrementalJournal.BindingRecord(
+                    targetID: element.id, ordinal: ordinal,
+                    dependencies: executionContext.dependencyRecorder.end()))
         }
     }
 
@@ -1156,6 +1241,13 @@ public final class ATLVirtualMachine {
     }
 
     // MARK: - Statistics Access
+
+    /// Records a warning about the run in progress in the execution statistics.
+    ///
+    /// - Parameter message: The warning.
+    func recordWarning(_ message: String) {
+        statistics.addWarning(message)
+    }
 
     /// Retrieves current execution statistics.
     ///

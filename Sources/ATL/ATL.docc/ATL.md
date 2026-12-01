@@ -26,7 +26,7 @@ metamodelling framework.
 - **Lazy rules**: Create target elements on-demand
 - **Helpers**: Define reusable query operations
 - **OCL expressions**: Full support for guards, bindings, and navigation
-- **Language coverage**: String escapes, real, enumeration and `OclUndefined` literals, collection literals that keep their objects and accept integer ranges such as `Sequence{1..3}`, three-valued logical operators, and extensive collection, string and type operations
+- **Language coverage**: String escapes, real, enumeration and `OclUndefined` literals, collection literals that keep their objects and accept integer ranges such as `Sequence{1..3}`, tuples such as `Tuple{name = 'a', size = 3}`, three-valued logical operators, and extensive collection, string and type operations
 - **Options**: ``ATLOptions`` selects between the current behaviour and that of swift-atl 0.6 or Eclipse ATL
 - **Reflective operations**: `refImmediateComposite()`, `refGetValue`, `refSetValue`, `refUnsetValue`, `refInvokeOperation` and the `eContainer()` family navigate and modify models by name
 - **Helper overloads**: Contextual helpers dispatch on the dynamic type of the receiver
@@ -88,6 +88,24 @@ that the Eclipse ATL compilers do not accept, so a transformation that uses them
 run on Eclipse ATL. `includingRange` is the portable alternative, and parsing with
 `ATLOptions(collectionRangeSyntax: .eclipse)` rejects ranges as Eclipse ATL does.
 
+When several rules that extend the same rule match an element, the first of them in the
+order of Eclipse ATL transforms it, as there, and the run also reports a warning;
+`ATLOptions(siblingRuleConflicts: .error)` makes this an error instead. A rule that has a
+guard is tried before the rules extending it that have none, also as in Eclipse ATL;
+`ATLOptions(subRulePrecedence: .extendingRule)` lets a rule that extends another always take
+precedence over it instead. An abstract rule that matches an element keeps the rules tried
+after it from transforming the element when none of the rules extending it match, and an
+abstract rule that no rule extends stops the run once it matches, as Eclipse ATL fails;
+`ATLOptions(abstractRuleMatching: .skip)` and `ATLOptions(abstractLeafRules: .ignore)` keep
+the behaviour of 0.6 instead. `MM!EObject` denotes Ecore's `EObject`, the supertype of every
+class, for a metamodel `MM` that declares no class of that name; a helper on it applies to
+every model object, which the default virtual machine of Eclipse ATL does not do, and
+`thisModule.getCurrentTime()` is an extension that gives the current time. A rule that extends another may declare the source pattern variables of that rule in any order, as in Eclipse
+ATL, and may also give them other names. <doc:UnderstandingATL> describes rule
+inheritance, and where it differs from Eclipse ATL, in detail. Tuples written to the
+console or as query results list their parts in the order in which they were written,
+where Eclipse ATL lists them in no particular order.
+
 ### Compatibility with 0.6
 
 APIs that take an ``ATLOptions`` value default to the current behaviour,
@@ -106,6 +124,10 @@ deprecated in favour of the variant that takes options.
 | Collection ranges in XMI | ``ATLCollectionRangeEncoding/collectionRange`` | ``ATLOptions/collectionRangeEncoding`` | No ranges could be written; ``ATLCollectionRangeEncoding/portable`` writes them with expressions that 0.6 reads |
 | `/` on two Integers, such as `7 / 2` | ``ATLIntegerDivision/real``: a Real (`3.5`), as in OCL and Eclipse ATL | ``ATLOptions/integerDivision`` | ``ATLIntegerDivision/truncating``: an Integer truncated towards zero (`3`), as `div` gives |
 | Bag values, such as `Bag{1, 1}`, `asBag()`, `Set{...}->collect(...)` and a feature navigated over a Set | ``ATLBagRepresentation/bag``: Bags, as in OCL and the Eclipse ATL EMFTVM | ``ATLOptions/bagRepresentation`` | ``ATLBagRepresentation/sequence``: Sequences |
+| Two rules extending the same rule that match the same element | ``ATLSiblingRuleConflicts/warning``: the first in Eclipse ATL's order applies, with a warning, under both presets | ``ATLOptions/siblingRuleConflicts`` | Both were applied; ``ATLSiblingRuleConflicts/error`` stops the run instead |
+| A rule with a guard and a rule extending it without one that match the same element | ``ATLSubRulePrecedence/eclipse``: the rule with the guard applies, as in Eclipse ATL | ``ATLOptions/subRulePrecedence`` | ``ATLSubRulePrecedence/extendingRule``: the extending rule applies |
+| An abstract rule that matches an element that none of the rules extending it match | ``ATLAbstractRuleMatching/eclipse``: no rule of the hierarchy transforms the element, as in Eclipse ATL | ``ATLOptions/abstractRuleMatching`` | ``ATLAbstractRuleMatching/skip``: the next rule in order is tried |
+| An abstract rule that no rule extends and that matches an element | ``ATLAbstractLeafRules/error``: the run stops with an error, as Eclipse ATL fails | ``ATLOptions/abstractLeafRules`` | ``ATLAbstractLeafRules/ignore``: the rule matches nothing |
 
 With ``ATLCollectionRangeSyntax/eclipse``, `..` is read as two `.` tokens, and a range is
 reported as a syntax error whose message names the portable alternatives: listing the
@@ -127,6 +149,19 @@ To keep the 0.6 behaviour with the new APIs, pass ``ATLOptions/legacy``, for exa
 `ATLParser(options: .legacy)` or `ATLVirtualMachine(module: module, options: .legacy)`.
 Parse errors now also describe themselves through `localizedDescription`.
 
+Under both options, a value bound to an attribute of a primitive Ecore type must have that
+type, so a Real bound to an `EInt` attribute stops the run with a type error instead of
+being stored, and a source element that no rule transforms is left out of a containment
+reference with a warning instead of being stored as a reference into its source model, as
+<doc:UnderstandingATL> describes. Two matched rules that match the same source element, or
+that bind the same tuple of source elements to the same variables, stop the run with an
+error that names both rules, as in Eclipse ATL, instead of both being applied with
+references resolving to the first, unless both extend the same rule. A rule that extends
+another must declare as many source pattern elements as that rule, and a tuple literal
+gives a tuple rather than `OclUndefined`. A reference into a source model with several
+root elements locates the element below its own root, as EMF does, such as `/1/@tasks.0`,
+where 0.6 located every element below the first root.
+
 A virtual machine created with
 ``ATLVirtualMachine/init(module:options:enableDebugging:unsetFeatureReads:nativeHelpers:fileOutput:)``
 evaluates expressions as its options select; one created without options truncates the
@@ -147,6 +182,55 @@ The `eContainer()` family of operations finds containers through the resources o
 models, in the container lookup scope configured for each resource or its resource set
 (`ContainerLookupScope`), and in the scope of version 0.6 if none is configured.
 
+## Related Documentation
+
+### Command-Line Tool
+
+- [swift-atl](https://mipalgu.github.io/swift-modelling/documentation/swift_atl/index.html): the `swift-atl` command-line tool of swift-modelling
+
+### Tutorials
+
+The [tutorials](https://mipalgu.github.io/swift-modelling/tutorials/tutorials/index.html) of swift-modelling introduce ATL step by step.
+
+ATL transformations:
+
+- [Creating Your First ATL Transformation](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/01-first-transformation/index.html)
+- [ATL Helpers and Guards](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/atl-02-helpers-guards/index.html)
+- [Working with Collections](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/atl-03-collections/index.html)
+- [Advanced Rule Patterns](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/atl-04-advanced-rules/index.html)
+- [OCL Expressions Deep Dive](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/atl-05-ocl-expressions/index.html)
+- [Debugging Transformations](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/atl-06-debugging/index.html)
+- [Complex Model Transformations](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/atl-07-complex-transformations/index.html)
+- [Performance Optimisation](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/atl-08-performance/index.html)
+
+Advanced ATL transformations:
+
+- [Class to Relational Transformation](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/atl-advanced-01-class2relational/index.html)
+- [Container Navigation and Reflection in ATL](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/atl-advanced-02-container-navigation/index.html)
+
+Related chapters:
+
+- [From Ecore to a Generator Model](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/java-01-ecore-to-genmodel/index.html)
+- [From a Generator Model to Java](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/java-02-genmodel-to-java/index.html)
+- [Multi-Level Modelling with Potency](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/multilevel-01-deep-modelling/index.html)
+- [Reusing Modules with Model Typing](https://mipalgu.github.io/swift-modelling/tutorials/swiftmodelling/typing-01-check-compat/index.html)
+
+### Related Packages
+
+- [swift-ecore ECore](https://mipalgu.github.io/swift-ecore/documentation/ecore/) and [OCL](https://mipalgu.github.io/swift-ecore/documentation/ocl/): metamodels, models and OCL expressions
+- [swift-aql](https://mipalgu.github.io/swift-aql/) - AQL model queries
+- [swift-mtl](https://mipalgu.github.io/swift-mtl/) - MTL model-to-text generation
+- [swift-henshin](https://mipalgu.github.io/swift-henshin/) - Henshin graph transformation
+- [swift-epsilon](https://mipalgu.github.io/swift-epsilon/documentation/etl/) - Epsilon model transformation language (ETL)
+- [swift-modelling](https://mipalgu.github.io/swift-modelling/) - Command-line tools, code generators and tutorials
+
+### Standards
+
+- [Eclipse ATL (Atlas Transformation Language)](https://eclipse.dev/atl/)
+- [OMG QVT (Query/View/Transformation)](https://www.omg.org/spec/QVT/)
+- [OMG OCL (Object Constraint Language)](https://www.omg.org/spec/OCL/)
+- [Eclipse Modeling Framework (EMF)](https://eclipse.dev/emf/)
+
 ## Topics
 
 ### Essentials
@@ -163,6 +247,7 @@ models, in the container lookup scope configured for each resource or its resour
 - ``ATLProgress``
 - ``ATLProgressPhase``
 - ``ATLFileOutputPolicy``
+- ``ATLClock``
 
 ### Modules and Rules
 
@@ -188,6 +273,8 @@ models, in the container lookup scope configured for each resource or its resour
 - ``ATLMethodCallExpression``
 - ``ATLCollectionExpression``
 - ``ATLLiteralExpression``
+- ``ATLTupleExpression``
+- ``ATLTupleValue``
 
 ### Parsing
 
@@ -197,6 +284,10 @@ models, in the container lookup scope configured for each resource or its resour
 - ``ATLCollectionRangeEncoding``
 - ``ATLIntegerDivision``
 - ``ATLBagRepresentation``
+- ``ATLSiblingRuleConflicts``
+- ``ATLSubRulePrecedence``
+- ``ATLAbstractRuleMatching``
+- ``ATLAbstractLeafRules``
 - ``ATLMetamodelRegistry``
 
 ### Editor Support
@@ -222,10 +313,3 @@ models, in the container lookup scope configured for each resource or its resour
 
 - ``ATLExecutionError``
 - ``ATLParseError``
-
-## See Also
-
-- [Eclipse ATL (Atlas Transformation Language)](https://eclipse.dev/atl/)
-- [OMG QVT (Query/View/Transformation)](https://www.omg.org/spec/QVT/)
-- [OMG OCL (Object Constraint Language)](https://www.omg.org/spec/OCL/)
-- [Eclipse Modeling Framework (EMF)](https://eclipse.dev/emf/)
