@@ -34,7 +34,7 @@ struct ATLAttributeCacheKey: Hashable, Sendable {
         switch receiver {
         case let object as any EObject:
             description = "object:\(object.id.uuidString)"
-        case is String, is Int, is Double, is Bool:
+        case is String, is Int, is Double, is Bool, is EBigInteger, is EBigDecimal:
             description = "\(type(of: receiver)):\(receiver)"
         default:
             return nil

@@ -1006,7 +1006,10 @@ public struct ATLModuleParameter: Sendable, Equatable, Hashable {
 
     /// Checks a supplied value against this parameter's type.
     ///
-    /// Integers are accepted for real parameters and converted.
+    /// Integers are accepted for real parameters and converted. An arbitrary precision
+    /// integer is an Integer and a decimal number a Real; an arbitrary precision integer
+    /// given for a real parameter is converted to the decimal number that holds it exactly,
+    /// if there is one.
     ///
     /// - Parameter value: The value supplied by the caller.
     /// - Returns: The value in the representation of the declared type.
@@ -1017,6 +1020,10 @@ public struct ATLModuleParameter: Sendable, Equatable, Hashable {
             return value
         case (.real, let integer as Int):
             return Double(integer)
+        case (.integer, is EBigInteger), (.real, is EBigDecimal):
+            return value
+        case (.real, is EBigInteger):
+            return ATLNumbers.exactReal(value)
         default:
             throw ATLExecutionError.typeError(
                 "Parameter '\(name)' expects a \(type.rawValue) but was given \(Swift.type(of: value))")

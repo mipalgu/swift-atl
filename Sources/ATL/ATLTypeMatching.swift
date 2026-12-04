@@ -128,6 +128,8 @@ enum ATLTypeMatching {
 
     /// The name of the type of a value, as reported by `oclType()` for non-model values.
     ///
+    /// An arbitrary precision integer is an `Integer` and a decimal number a `Real`.
+    ///
     /// - Parameter value: The value to describe.
     /// - Returns: The ATL type name of the value.
     static func typeName(of value: (any EcoreValue)?) -> String {
@@ -137,6 +139,8 @@ enum ATLTypeMatching {
         case is Int: return ATLLanguage.PrimitiveType.integer.rawValue
         case is Double: return ATLLanguage.PrimitiveType.real.rawValue
         case is Bool: return ATLLanguage.PrimitiveType.boolean.rawValue
+        case is EBigInteger: return ATLLanguage.PrimitiveType.integer.rawValue
+        case is EBigDecimal: return ATLLanguage.PrimitiveType.real.rawValue
         case let collection? where ATLCollections.isCollection(collection):
             return ATLCollections.kind(of: collection)?.rawValue ?? ATLLanguage.SpecialType.collection
         case is ATLTupleValue: return ATLLanguage.tupleLiteral
@@ -210,6 +214,16 @@ enum ATLTypeMatching {
         return toEObject ? min(distance, anyDistance - 1) : nil
     }
 
+    /// Measures how far the type of a value other than a model object is from a named type.
+    ///
+    /// An Integer of any precision conforms to `Integer` and, one step further, to `Real`;
+    /// a Real of any precision conforms to `Real`. A collection conforms to its kind and,
+    /// one step further, to `Collection`.
+    ///
+    /// - Parameters:
+    ///   - value: The value.
+    ///   - name: The unqualified type name.
+    /// - Returns: The distance, or `nil` when the value does not conform to the type.
     private static func primitiveOrCollectionDistance(of value: any EcoreValue, to name: String)
         -> Int?
     {
@@ -228,6 +242,11 @@ enum ATLTypeMatching {
             return name == Primitive.real.rawValue ? 0 : nil
         case is ATLTupleValue:
             return name == ATLLanguage.tupleLiteral || name == ATLLanguage.SpecialType.tuple ? 0 : nil
+        case is EBigInteger:
+            if name == Primitive.integer.rawValue { return 0 }
+            return name == Primitive.real.rawValue ? 1 : nil
+        case is EBigDecimal:
+            return name == Primitive.real.rawValue ? 0 : nil
         default:
             guard let kind = ATLCollections.kind(of: value) else { return nil }
             if name == kind.rawValue { return 0 }

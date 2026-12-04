@@ -179,11 +179,11 @@ enum ATLValues {
     /// Compares two possibly undefined values.
     ///
     /// Model objects are equal when their identifiers are equal, integers and
-    /// reals compare numerically, and collections compare element-wise. Order is
-    /// disregarded when either collection is a bag, or when both are unique and
-    /// either is a set: such collections are equal when they hold each element
-    /// equally often. Tuples are equal when they have parts of the same names whose
-    /// values are equal.
+    /// reals of any precision compare numerically, and collections compare
+    /// element-wise. Order is disregarded when either collection is a bag, or
+    /// when both are unique and either is a set: such collections are equal when
+    /// they hold each element equally often. Tuples are equal when they have parts
+    /// of the same names whose values are equal.
     ///
     /// - Parameters:
     ///   - lhs: The first value.
@@ -227,6 +227,11 @@ enum ATLValues {
         }
         if let l = left as? Int, let r = right as? Double { return Double(l) == r }
         if let l = left as? Double, let r = right as? Int { return l == Double(r) }
+        if ObjectIdentifier(type(of: left)) != ObjectIdentifier(type(of: right)),
+            let order = ATLNumbers.order(left, right)
+        {
+            return order == .orderedSame
+        }
         return EMFBase.areEqual(left, right)
     }
 
@@ -272,8 +277,9 @@ enum ATLValues {
 
     /// Orders two defined values for sorting.
     ///
-    /// Numbers order numerically, strings lexicographically, booleans with
-    /// `false` first; other values order by their description.
+    /// Numbers of any precision order numerically, strings lexicographically, booleans
+    /// with `false` first; other values order by their description. A number that is not a
+    /// number value (NaN) orders neither before nor after any number.
     ///
     /// - Parameters:
     ///   - lhs: The first value.
@@ -290,7 +296,10 @@ enum ATLValues {
         case (let l as Double, let r as Int): return l < Double(r)
         case (let l as String, let r as String): return l < r
         case (let l as Bool, let r as Bool): return !l && r
-        default: return String(describing: lhs!) < String(describing: rhs!)
+        default:
+            if let order = ATLNumbers.order(lhs, rhs) { return order == .orderedAscending }
+            if ATLNumbers.isNumber(lhs) && ATLNumbers.isNumber(rhs) { return false }
+            return String(describing: lhs!) < String(describing: rhs!)
         }
     }
 }

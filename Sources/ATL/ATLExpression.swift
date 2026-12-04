@@ -1285,6 +1285,14 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
     }
 
     /// Creates a method signature string for proper overloading resolution.
+    ///
+    /// Each argument is named by its ATL type: an Integer or a Real of any precision, a
+    /// String, a Boolean, a collection, the undefined value or any other value.
+    ///
+    /// - Parameters:
+    ///   - methodName: The name of the method.
+    ///   - arguments: The evaluated arguments.
+    /// - Returns: The signature, such as `max(Integer)`.
     private func createMethodSignature(methodName: String, arguments: [(any EcoreValue)?]) -> String
     {
         let argTypes = arguments.map { arg in
@@ -1294,6 +1302,8 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
             case is Int: return "Integer"
             case is Double: return "Real"
             case is Bool: return "Boolean"
+            case is EBigInteger: return "Integer"
+            case is EBigDecimal: return "Real"
             case is EcoreValueArray: return "Collection"
             case is [Any]: return "Collection"
             default: return "OclAny"
@@ -1367,20 +1377,35 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
         return toCollection(receiverValue).isEmpty
     }
 
+    /// Handles `mod(divisor)`, the remainder of dividing two Integers.
+    ///
+    /// The remainder has the sign of the dividend. Integers of arbitrary precision, and the
+    /// smallest `Int` divided by -1, give their remainder exactly, as the OCL library does.
+    ///
+    /// - Parameters:
+    ///   - receiverValue: The dividend.
+    ///   - argument: The divisor.
+    /// - Returns: The remainder.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when an operand is not an Integer, and
+    ///   ``ATLExecutionError/divisionByZero`` when the divisor is zero.
     private func handleMod(_ receiverValue: (any EcoreValue)?, _ argument: (any EcoreValue)?) throws
         -> (any EcoreValue)?
     {
         guard let leftInt = receiverValue as? Int,
             let rightInt = argument as? Int
         else {
-            throw ATLExecutionError.typeError("Modulo requires integer operands")
+            guard ATLNumbers.areIntegers(receiverValue, argument), let receiverValue, let argument else {
+                throw ATLExecutionError.typeError("Modulo requires integer operands")
+            }
+            return try ATLNumbers.remainder(receiverValue, argument)
         }
 
         guard rightInt != 0 else {
             throw ATLExecutionError.divisionByZero
         }
 
-        return leftInt % rightInt
+        let (remainder, overflow) = leftInt.remainderReportingOverflow(dividingBy: rightInt)
+        return overflow ? try ATLNumbers.remainder(leftInt, rightInt) : remainder
     }
 
     // MARK: - Additional OCL Method Implementations
@@ -1418,34 +1443,84 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
         return String(stringValue.reversed())
     }
 
+    /// The error for a negative exponent of `power()`.
+    private static let negativeExponent = ATLExecutionError.typeError("power() requires non-negative exponent")
+
+    /// The magnitude below which a `Double` holds every integer exactly.
+    private static let exactDoubleIntegerLimit = Double(
+        sign: .plus, exponent: Double.Exponent(Double.significandBitCount + 1), significand: 1)
+
+    /// Handles `power(exponent)`, an Integer raised to a non-negative Integer power.
+    ///
+    /// The power is the exact Integer, as ``ATLNumbers/power(_:_:)`` describes: an `Int`
+    /// within the range of `Int` and an ``EBigInteger`` beyond it. A power with more than
+    /// ``ATLNumbers/maximumPowerBits`` bits is reported as an error.
+    ///
+    /// - Parameters:
+    ///   - receiverValue: The base.
+    ///   - argument: The exponent.
+    /// - Returns: The power.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when an operand is not an Integer or the
+    ///   exponent is negative, and ``ATLExecutionError/invalidOperation(_:)`` when the power
+    ///   would have more than ``ATLNumbers/maximumPowerBits`` bits.
     private func handlePower(_ receiverValue: (any EcoreValue)?, _ argument: (any EcoreValue)?)
         throws -> (any EcoreValue)?
     {
         guard let base = receiverValue as? Int,
             let exponent = argument as? Int
         else {
-            throw ATLExecutionError.typeError("power() requires Integer operands")
+            guard ATLNumbers.areIntegers(receiverValue, argument), let receiverValue, let argument else {
+                throw ATLExecutionError.typeError("power() requires Integer operands")
+            }
+            guard EcoreNumber.compare(argument, 0) != .orderedAscending else {
+                throw Self.negativeExponent
+            }
+            return try ATLNumbers.power(receiverValue, argument)
         }
 
         guard exponent >= 0 else {
-            throw ATLExecutionError.typeError("power() requires non-negative exponent")
+            throw Self.negativeExponent
         }
 
-        return Int(pow(Double(base), Double(exponent)))
+        let power = pow(Double(base), Double(exponent))
+        if Swift.abs(power) < Self.exactDoubleIntegerLimit, let integer = Int(exactly: power) {
+            return integer
+        }
+        return try ATLNumbers.power(base, exponent)
     }
 
+    /// Handles `isEven()`, whether an Integer is a multiple of two.
+    ///
+    /// - Parameter receiverValue: The Integer, of any precision.
+    /// - Returns: `true` when the Integer is even.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when the receiver is not an Integer.
     private func handleIsEven(_ receiverValue: (any EcoreValue)?) throws -> (any EcoreValue)? {
         guard let intValue = receiverValue as? Int else {
-            throw ATLExecutionError.typeError("isEven() requires Integer receiver")
+            guard let integer = receiverValue as? EBigInteger else {
+                throw ATLExecutionError.typeError("isEven() requires Integer receiver")
+            }
+            return try ATLNumbers.isEven(integer)
         }
         return intValue % 2 == 0
     }
 
+    /// Handles `square()`, an Integer multiplied by itself.
+    ///
+    /// A square beyond the range of `Int`, and the square of an Integer of arbitrary
+    /// precision, is the exact integer that the OCL library computes.
+    ///
+    /// - Parameter receiverValue: The Integer.
+    /// - Returns: The square.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when the receiver is not an Integer.
     private func handleSquare(_ receiverValue: (any EcoreValue)?) throws -> (any EcoreValue)? {
         guard let intValue = receiverValue as? Int else {
-            throw ATLExecutionError.typeError("square() requires Integer receiver")
+            guard let integer = receiverValue as? EBigInteger else {
+                throw ATLExecutionError.typeError("square() requires Integer receiver")
+            }
+            return try ATLNumbers.product(integer, integer)
         }
-        return intValue * intValue
+        let (square, overflow) = intValue.multipliedReportingOverflow(by: intValue)
+        return overflow ? try ATLNumbers.product(intValue, intValue) : square
     }
 
     // MARK: - OCL Meta Operations
@@ -1870,6 +1945,14 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
     }
 
     /// Compares two values for equality, handling different types appropriately.
+    ///
+    /// Values of the same primitive type compare by value, and a number of arbitrary
+    /// precision compares with any number by value; other values are not equal.
+    ///
+    /// - Parameters:
+    ///   - left: The first value, or `nil` for the undefined value.
+    ///   - right: The second value, or `nil` for the undefined value.
+    /// - Returns: `true` when the values are equal.
     private func areValuesEqual(_ left: (any EcoreValue)?, _ right: (any EcoreValue)?) -> Bool {
         switch (left, right) {
         case (nil, nil):
@@ -1884,12 +1967,24 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
             return l == r
         case (let l as Bool, let r as Bool):
             return l == r
+        case (let l?, let r?) where ATLNumbers.isArbitraryPrecision(l) || ATLNumbers.isArbitraryPrecision(r):
+            return ATLNumbers.order(l, r) == .orderedSame
         default:
             return false
         }
     }
 
     /// Compares two Any values for sorting purposes.
+    ///
+    /// Strings and numbers of the same type compare by value, and a number of arbitrary
+    /// precision compares with any number by value; other values compare by their text.
+    ///
+    /// - Parameters:
+    ///   - left: The first value.
+    ///   - right: The second value.
+    /// - Returns: A negative number when `left` sorts first, zero when the values are equal
+    ///   numbers or strings or numbers that do not order, such as a number that is not a
+    ///   number value (NaN), and a positive number otherwise.
     private func compareAnyValues(_ left: Any, _ right: Any) -> Int {
         switch (left, right) {
         case (let l as String, let r as String):
@@ -1899,6 +1994,15 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
         case (let l as Double, let r as Double):
             return l < r ? -1 : (l > r ? 1 : 0)
         default:
+            let (l, r) = (left as? any EcoreValue, right as? any EcoreValue)
+            if let order = ATLNumbers.order(l, r) {
+                return order == .orderedAscending ? -1 : (order == .orderedSame ? 0 : 1)
+            }
+            if ATLNumbers.isArbitraryPrecision(l) || ATLNumbers.isArbitraryPrecision(r),
+                ATLNumbers.isNumber(l) && ATLNumbers.isNumber(r)
+            {
+                return 0
+            }
             return String(describing: left) < String(describing: right) ? -1 : 1
         }
     }
@@ -2042,6 +2146,28 @@ enum ATLExecutionMessage {
 
     /// The prefix of a warning written to the console.
     static let warningPrefix = "Warning: "
+
+    /// Describes an Integer argument that lies beyond the range of the indices, counts and
+    /// bounds that an operation takes.
+    ///
+    /// - Parameters:
+    ///   - value: The text of the Integer.
+    ///   - role: What the argument is, such as `at()`.
+    /// - Returns: The message.
+    static func integerBeyondRange(value: String, role: String) -> String {
+        "\(role) requires an Integer from \(Int.min) to \(Int.max), but was given \(value)"
+    }
+
+    /// Describes a power of Integers with more bits than `power()` computes.
+    ///
+    /// - Parameters:
+    ///   - base: The text of the base.
+    ///   - exponent: The text of the exponent.
+    ///   - bits: The largest number of bits of a power.
+    /// - Returns: The message.
+    static func powerBeyondBound(base: String, exponent: String, bits: Int) -> String {
+        "power() of \(base) to the power of \(exponent) would have more than \(bits) bits"
+    }
 
     /// Describes a value whose type does not suit the attribute it is assigned to.
     ///
