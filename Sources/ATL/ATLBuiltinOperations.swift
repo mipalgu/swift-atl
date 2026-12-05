@@ -192,8 +192,8 @@ enum ATLBuiltinOperations {
             return result(try extreme(of: items, largest: operation == .max))
         case (.at, 1):
             guard isOrdered else { return nil }
-            let index = try integer(arguments[0], operation)
-            return result(items.indices.contains(index - 1) ? items[index - 1] : nil)
+            let (position, overflow) = try integer(arguments[0], operation).subtractingReportingOverflow(1)
+            return result(!overflow && items.indices.contains(position) ? items[position] : nil)
         case (.indexOf, 1):
             let position = items.firstIndex { ATLValues.areEqual($0, arguments[0]) }
             return result(position.map { $0 + 1 } ?? 0)
@@ -461,6 +461,15 @@ enum ATLBuiltinOperations {
         }
     }
 
+    /// The sum of the elements of a collection.
+    ///
+    /// Integers and Reals are summed as `Int` and `Double` values. Elements that include an
+    /// arbitrary precision number, and Integers whose sum lies beyond the range of `Int`, are
+    /// summed by ``exactSum(_:)``.
+    ///
+    /// - Parameter items: The elements.
+    /// - Returns: The sum, an Integer if every element is an Integer and a Real otherwise.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when an element is not a number.
     private static func sum(_ items: [any EcoreValue]) throws -> any EcoreValue {
         var integerTotal = 0
         var realTotal = 0.0
@@ -468,21 +477,59 @@ enum ATLBuiltinOperations {
         for item in items {
             switch item {
             case let value as Int:
-                integerTotal += value
+                let (total, overflow) = integerTotal.addingReportingOverflow(value)
+                guard !overflow else { return try exactSum(items) }
+                integerTotal = total
                 realTotal += Double(value)
             case let value as Double:
                 isReal = true
                 realTotal += value
             default:
-                throw ATLExecutionError.typeError("sum() requires numeric elements but found \(type(of: item))")
+                guard ATLNumbers.isArbitraryPrecision(item) else { throw nonNumericSummand(item) }
+                return try exactSum(items)
             }
         }
         return isReal ? realTotal : integerTotal
     }
 
+    /// The sum of the elements of a collection, exact for Integers and decimal numbers.
+    ///
+    /// The elements are added in order by the addition of the OCL library, starting from the
+    /// Integer zero, so that a `Double` element gives the sum that the OCL library gives for
+    /// it.
+    ///
+    /// - Parameter items: The elements.
+    /// - Returns: The sum.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when an element is not a number, and
+    ///   ``ATLExecutionError/invalidOperation(_:)`` when two numbers cannot be added exactly.
+    private static func exactSum(_ items: [any EcoreValue]) throws -> any EcoreValue {
+        var total: any EcoreValue = 0
+        for item in items {
+            guard ATLNumbers.isNumber(item) else { throw nonNumericSummand(item) }
+            total = try ATLNumbers.sum(total, item)
+        }
+        return total
+    }
+
+    /// The error for an element of a collection that `sum()` cannot add.
+    ///
+    /// - Parameter item: The element.
+    /// - Returns: The error.
+    private static func nonNumericSummand(_ item: any EcoreValue) -> ATLExecutionError {
+        ATLExecutionError.typeError("sum() requires numeric elements but found \(type(of: item))")
+    }
+
+    /// The greatest or the least element of a collection, as `max()` and `min()` choose it.
+    ///
+    /// - Parameters:
+    ///   - items: The elements, which must be numbers of any precision.
+    ///   - largest: Whether to choose the greatest element rather than the least.
+    /// - Returns: The first of the greatest or least elements, unchanged, or `nil` for an
+    ///   empty collection.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when an element is not a number.
     private static func extreme(of items: [any EcoreValue], largest: Bool) throws -> (any EcoreValue)? {
         guard !items.isEmpty else { return nil }
-        for item in items where !(item is Int || item is Double) {
+        for item in items where !(item is Int || item is Double || ATLNumbers.isArbitraryPrecision(item)) {
             throw ATLExecutionError.typeError("max() and min() require numeric elements but found \(type(of: item))")
         }
         return items.dropFirst().reduce(items[0]) { best, candidate in
@@ -494,8 +541,20 @@ enum ATLBuiltinOperations {
         }
     }
 
+    /// The `Int` that an Integer argument of an operation stands for.
+    ///
+    /// - Parameters:
+    ///   - value: The argument.
+    ///   - operation: The operation, for the error message.
+    /// - Returns: The `Int`.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when the argument is not an Integer, and
+    ///   ``ATLExecutionError/invalidOperation(_:)`` when it is an arbitrary precision integer
+    ///   beyond the range of `Int`.
     private static func integer(_ value: (any EcoreValue)?, _ operation: ATLOperation) throws -> Int {
         guard let integer = value as? Int else {
+            if let integer = try ATLNumbers.integerArgument(value, of: "\(operation.rawValue)()") {
+                return integer
+            }
             throw ATLExecutionError.typeError("\(operation.rawValue)() requires an Integer argument")
         }
         return integer
@@ -503,32 +562,43 @@ enum ATLBuiltinOperations {
 
     // MARK: - Numbers
 
+    /// Evaluates a number operation.
+    ///
+    /// The receiver is an Integer or a Real; an arbitrary precision receiver is evaluated by
+    /// ``exactNumberOperation(_:_:_:)``. The absolute value of the smallest `Int` is the
+    /// exact integer, as are `floor()` and `round()` of a Real beyond the range of `Int`.
+    ///
+    /// - Parameters:
+    ///   - operation: The operation.
+    ///   - receiver: The receiver.
+    ///   - arguments: The evaluated arguments.
+    /// - Returns: The result, or `nil` when the receiver is not a number or the operation is
+    ///   not a number operation.
+    /// - Throws: ``ATLExecutionError`` when an argument is invalid, and
+    ///   ``ATLExecutionError/invalidOperation(_:)`` when `floor()` or `round()` is applied to
+    ///   an infinity or to not-a-number.
     private static func numberOperation(
         _ operation: ATLOperation, _ receiver: (any EcoreValue)?, _ arguments: [(any EcoreValue)?]
     ) throws -> ATLBuiltinResult? {
         guard let real = (receiver as? Int).map(Double.init) ?? (receiver as? Double) else {
-            return nil
+            guard let receiver, ATLNumbers.isArbitraryPrecision(receiver) else { return nil }
+            return try exactNumberOperation(operation, receiver, arguments)
         }
 
         switch (operation, arguments.count) {
         case (.abs, 0):
-            if let value = receiver as? Int { return result(Swift.abs(value)) }
+            if let value = receiver as? Int {
+                return result(value == .min ? try ATLNumbers.absolute(value) : Swift.abs(value))
+            }
             return result(Swift.abs(receiver as! Double))
         case (.floor, 0):
             if let value = receiver as? Int { return result(value) }
-            return result(Int((receiver as! Double).rounded(.down)))
+            return result(try ATLNumbers.integer(rounding: real, .down))
         case (.round, 0):
             if let value = receiver as? Int { return result(value) }
-            return result(Int((receiver as! Double).rounded(.toNearestOrAwayFromZero)))
+            return result(try ATLNumbers.integer(rounding: real, .toNearestOrAwayFromZero))
         case (.max, 1), (.min, 1):
-            guard arguments[0] is Int || arguments[0] is Double else {
-                throw ATLExecutionError.typeError("\(operation.rawValue)() requires a numeric argument")
-            }
-            let receiverWins =
-                operation == .max
-                ? !ATLValues.isOrderedBefore(receiver, arguments[0])
-                : ATLValues.isOrderedBefore(receiver, arguments[0])
-            return result(receiverWins ? receiver : arguments[0])
+            return result(try extreme(operation, receiver, arguments[0]))
         case (.div, 1):
             return result(try ATLOperatorSemantics.integerDivide(receiver, arguments[0]))
         case (.longValue, 0):
@@ -540,6 +610,68 @@ enum ATLBuiltinOperations {
         }
     }
 
+    /// Evaluates a number operation whose receiver is an arbitrary precision number.
+    ///
+    /// The operations give what they give for an `Int` or a `Double` receiver of the same
+    /// value, exactly: `abs()`, `floor()`, `round()` and `longValue()` keep every digit,
+    /// `max()` and `min()` compare exactly, and `div()` truncates exactly. The Real functions
+    /// take the nearest `Double`.
+    ///
+    /// - Parameters:
+    ///   - operation: The operation.
+    ///   - receiver: The receiver, an ``EBigInteger`` or an ``EBigDecimal``.
+    ///   - arguments: The evaluated arguments.
+    /// - Returns: The result, or `nil` when the operation is not a number operation.
+    /// - Throws: ``ATLExecutionError`` when an argument is invalid, and
+    ///   ``ATLExecutionError/runtimeError(_:)`` when the integer part that `longValue()` gives
+    ///   lies beyond the range of `Int`.
+    private static func exactNumberOperation(
+        _ operation: ATLOperation, _ receiver: any EcoreValue, _ arguments: [(any EcoreValue)?]
+    ) throws -> ATLBuiltinResult? {
+        switch (operation, arguments.count) {
+        case (.abs, 0):
+            return result(try ATLNumbers.absolute(receiver))
+        case (.floor, 0):
+            return result(try ATLNumbers.integer(rounding: receiver, .down))
+        case (.round, 0):
+            return result(try ATLNumbers.integer(rounding: receiver, .toNearestOrAwayFromZero))
+        case (.max, 1), (.min, 1):
+            return result(try extreme(operation, receiver, arguments[0]))
+        case (.div, 1):
+            return result(try ATLOperatorSemantics.integerDivide(receiver, arguments[0]))
+        case (.longValue, 0):
+            guard receiver is EBigDecimal else { return result(receiver) }
+            guard let integer = EcoreNumber.int(try ATLNumbers.integer(rounding: receiver, .towardZero)) else {
+                throw unrepresentableLongValue("\(receiver)")
+            }
+            return result(integer)
+        default:
+            guard arguments.isEmpty, let function = realFunction(operation) else { return nil }
+            return result(function(ATLNumbers.double(receiver)))
+        }
+    }
+
+    /// The greater or the lesser of two numbers, as `max()` and `min()` choose them.
+    ///
+    /// - Parameters:
+    ///   - operation: ``ATLOperation/max`` or ``ATLOperation/min``.
+    ///   - receiver: The receiver, a number.
+    ///   - argument: The argument.
+    /// - Returns: The receiver or the argument, unchanged; the receiver when they are equal.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when the argument is not a number.
+    private static func extreme(
+        _ operation: ATLOperation, _ receiver: (any EcoreValue)?, _ argument: (any EcoreValue)?
+    ) throws -> (any EcoreValue)? {
+        guard argument is Int || argument is Double || ATLNumbers.isArbitraryPrecision(argument) else {
+            throw ATLExecutionError.typeError("\(operation.rawValue)() requires a numeric argument")
+        }
+        let receiverWins =
+            operation == .max
+            ? !ATLValues.isOrderedBefore(receiver, argument)
+            : ATLValues.isOrderedBefore(receiver, argument)
+        return receiverWins ? receiver : argument
+    }
+
     /// Converts a real to an integer by discarding its fractional part.
     ///
     /// - Parameter value: The real to convert.
@@ -548,10 +680,18 @@ enum ATLBuiltinOperations {
     ///   lies outside the range of Integer.
     private static func truncated(_ value: Double) throws -> Int {
         guard let integer = Int(exactly: value.rounded(.towardZero)) else {
-            throw ATLExecutionError.runtimeError(
-                "\(ATLOperation.longValue.rawValue)() cannot represent \(value) as an Integer")
+            throw unrepresentableLongValue("\(value)")
         }
         return integer
+    }
+
+    /// The error for a number whose integer part `longValue()` cannot give as an Integer.
+    ///
+    /// - Parameter value: The text of the number.
+    /// - Returns: The error.
+    private static func unrepresentableLongValue(_ value: String) -> ATLExecutionError {
+        ATLExecutionError.runtimeError(
+            "\(ATLOperation.longValue.rawValue)() cannot represent \(value) as an Integer")
     }
 
     /// The function computed by a Real operation of the ATL standard library.
@@ -965,6 +1105,19 @@ enum ATLTypeOperations {
         }
     }
 
+    /// Casts a value to a type, as `oclAsType` does.
+    ///
+    /// An Integer cast to `Real` becomes a Real: an `Int` the `Double` of its value and an
+    /// arbitrary precision integer the decimal number that holds it exactly, if there is one.
+    /// Any other value that conforms to the type is returned unchanged.
+    ///
+    /// - Parameters:
+    ///   - value: The value, or `nil` for the undefined value.
+    ///   - typeName: The (possibly qualified) name of the type.
+    ///   - declaredEObject: Whether a type name `EObject` names a class that its metamodel
+    ///     declares for itself rather than Ecore's `EObject`.
+    /// - Returns: The cast value, or `nil` for the undefined value.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when the value does not conform to the type.
     private static func cast(_ value: (any EcoreValue)?, to typeName: String, declaredEObject: Bool) throws
         -> (any EcoreValue)?
     {
@@ -973,6 +1126,11 @@ enum ATLTypeOperations {
             ATLTypeMatching.baseName(typeName) == ATLLanguage.PrimitiveType.real.rawValue
         {
             return Double(integer)
+        }
+        if value is EBigInteger,
+            ATLTypeMatching.baseName(typeName) == ATLLanguage.PrimitiveType.real.rawValue
+        {
+            return ATLNumbers.exactReal(value)
         }
         guard ATLTypeMatching.isKind(value, of: typeName, declaredEObject: declaredEObject) else {
             throw ATLExecutionError.typeError(

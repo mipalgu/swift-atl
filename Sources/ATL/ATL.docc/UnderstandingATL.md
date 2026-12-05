@@ -549,7 +549,8 @@ value stops the run with a ``ATLExecutionError/typeError(_:)`` that names the at
 its class, its type and the type of the value. Because `/` gives a Real, the quotient
 `(done * 100) / total` cannot be bound to an `EInt` attribute, even when it happens to be
 integral; `(done * 100) div total` or `((done * 100) / total).round()` gives an Integer.
-Integers bound to `EDouble` and `EFloat` attributes become Reals.
+Integers bound to `EDouble` and `EFloat` attributes become Reals, and decimal numbers
+become the nearest `Double`.
 
 Because every matched rule creates its target elements before any binding is applied,
 the order of the rules never matters for references. Abstract rules, rule inheritance
@@ -656,6 +657,24 @@ if cond then x else y endif       -- Conditionals
   truncating division of swift-atl 0.6 instead. `div` and `mod` take Integers: `div`
   truncates the quotient towards zero and `mod` gives the remainder with the sign of the
   dividend, so `-7 div 2` is `-3` and `-7 mod 2` is `-1`. Dividing by zero is an error.
+- Values of `EBigInteger` and `EBigDecimal` attributes that an `Int` or a `Double` cannot
+  hold exactly are arbitrary precision numbers. Such an integer is an `Integer` and such a
+  decimal number a `Real`: with Integers and decimal numbers they compute, compare, sort
+  and sum exactly, they print every digit, match `Integer` and `Real` in type tests and
+  contextual helpers, and are written to `EBigInteger` and `EBigDecimal` attributes digit
+  for digit. Combined with a `Double`, a decimal number computes exactly when a decimal
+  number holds the `Double`; any other combination with a `Double` computes as floating
+  point arithmetic does, so that an infinity or not-a-number gives the IEEE result. `/`
+  gives the quotient of such integers as a decimal number when decimal numbers hold them,
+  rounded to the digits that a decimal number holds when the quotient has no finite
+  decimal expansion, and the Real functions, such as `sqrt`, take the nearest `Double`. An
+  index, a count or a bound, and the result of `longValue()`, must lie within the range of
+  an `Int`; any other value is reported as an error. An Integer operation whose result
+  lies beyond that range, such as `sum()`, `abs()` or `power()`, gives the exact integer,
+  as do `floor()` and `round()` of a Real of any precision. `power()` reports a power of
+  more than 2^20 bits, about 315,000 decimal digits, as an error. `round()` rounds halves
+  away from zero, so `-2.5` rounds to `-3`. `floor()` and `round()` of an infinity or of
+  not-a-number are reported as errors.
 
 ### Built-in Operations
 

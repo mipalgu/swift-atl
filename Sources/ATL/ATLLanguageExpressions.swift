@@ -147,9 +147,16 @@ public struct ATLCollectionRangeExpression: ATLExpression, Equatable, Hashable {
     ///   - value: The value of the bound.
     ///   - role: Which bound the value is, for the error message.
     /// - Returns: The integer value of the bound.
-    /// - Throws: ``ATLExecutionError/typeError(_:)`` when the value is not an `Integer`.
+    /// - Throws: ``ATLExecutionError/typeError(_:)`` when the value is not an `Integer`, and
+    ///   ``ATLExecutionError/invalidOperation(_:)`` when it is an arbitrary precision integer
+    ///   beyond the range of `Int`.
     private static func bound(_ value: (any EcoreValue)?, named role: String) throws -> Int {
         guard let integer = value as? Int else {
+            if let integer = try ATLNumbers.integerArgument(
+                value, of: "The \(role) value of a collection range")
+            {
+                return integer
+            }
             let integerType = ATLLanguage.PrimitiveType.integer.rawValue
             throw ATLExecutionError.typeError(
                 "The \(role) value of a collection range must be an \(integerType), not \(ATLTypeMatching.typeName(of: value))")
@@ -283,6 +290,9 @@ enum ATLOperatorSemantics {
     /// `div` yields. Operands that are not both Integers are left to the division of
     /// the OCL library, which yields a Real.
     ///
+    /// Integers of arbitrary precision divide as ``ATLNumbers/realQuotient(_:_:)`` and
+    /// ``integerDivide(_:_:)`` describe.
+    ///
     /// - Parameters:
     ///   - left: The dividend.
     ///   - right: The divisor.
@@ -293,7 +303,13 @@ enum ATLOperatorSemantics {
     private static func divideIntegers(
         _ left: (any EcoreValue)?, _ right: (any EcoreValue)?, _ integerDivision: ATLIntegerDivision
     ) throws -> (any EcoreValue)? {
-        guard let dividend = left as? Int, let divisor = right as? Int else { return nil }
+        guard let dividend = left as? Int, let divisor = right as? Int else {
+            guard ATLNumbers.areIntegers(left, right), let left, let right else { return nil }
+            switch integerDivision {
+            case .real: return try ATLNumbers.realQuotient(left, right)
+            case .truncating: return try integerDivide(left, right)
+            }
+        }
         switch integerDivision {
         case .real:
             guard divisor != 0 else { throw ATLExecutionError.divisionByZero }
@@ -308,6 +324,10 @@ enum ATLOperatorSemantics {
     /// The quotient is truncated towards zero, as in Java, which ATL builds on.
     /// This implements both the `div` operator and the `div` operation.
     ///
+    /// The quotient of two `Int` values is an `Int`, except for the one quotient beyond the
+    /// range of `Int`, the smallest `Int` divided by -1, which is the exact integer. Integers
+    /// of arbitrary precision divide exactly, as the OCL library divides them.
+    ///
     /// - Parameters:
     ///   - left: The dividend.
     ///   - right: The divisor.
@@ -315,13 +335,17 @@ enum ATLOperatorSemantics {
     /// - Throws: ``ATLExecutionError/typeError(_:)`` when an operand is not an Integer, and
     ///   ``ATLExecutionError/divisionByZero`` when the divisor is zero.
     static func integerDivide(_ left: (any EcoreValue)?, _ right: (any EcoreValue)?) throws
-        -> Int
+        -> any EcoreValue
     {
         guard let dividend = left as? Int, let divisor = right as? Int else {
-            throw ATLExecutionError.typeError("Operator 'div' requires Integer operands")
+            guard ATLNumbers.areIntegers(left, right), let left, let right else {
+                throw ATLExecutionError.typeError("Operator 'div' requires Integer operands")
+            }
+            return try ATLNumbers.quotient(left, right)
         }
         guard divisor != 0 else { throw ATLExecutionError.divisionByZero }
-        return dividend / divisor
+        let (quotient, overflow) = dividend.dividedReportingOverflow(by: divisor)
+        return overflow ? try ATLNumbers.quotient(dividend, divisor) : quotient
     }
 }
 
@@ -347,9 +371,11 @@ enum ATLValueConversion {
     /// types, a Real or an Integer for `EDouble`, `EFloat` and `EBigDecimal` and their
     /// object types, a Boolean for `EBoolean` and a String for `EString`. A Real is never
     /// an Integer, even when its value is integral. Integers assigned to `EDouble` and
-    /// `EFloat` attributes become Reals. Attributes of other data types take any value,
-    /// and a collection assigned to a single-valued attribute that is not typed by an
-    /// enumeration is stored as a list.
+    /// `EFloat` attributes become Reals, as do decimal numbers, which become the nearest
+    /// `Double`. An arbitrary precision integer is an Integer and a decimal number a Real,
+    /// and both keep every digit in attributes of the other number types. Attributes of
+    /// other data types take any value, and a collection assigned to a single-valued
+    /// attribute that is not typed by an enumeration is stored as a list.
     ///
     /// - Parameters:
     ///   - value: The evaluated value.
@@ -483,8 +509,9 @@ enum ATLValueConversion {
     ///   - value: The value.
     ///   - attribute: The attribute the value is assigned to.
     ///   - className: The name of the class whose element is assigned, if known.
-    /// - Returns: The value, with an Integer widened to a Real for an `EDouble` or `EFloat`
-    ///   attribute; a collection is returned as it is.
+    /// - Returns: The value, with an Integer of any precision and a decimal number converted
+    ///   to the nearest `Double` for an `EDouble` or `EFloat` attribute; a collection is
+    ///   returned as it is.
     /// - Throws: ``ATLExecutionError/typeError(_:)`` when the attribute is typed by a
     ///   primitive Ecore type that the value does not have.
     private static func checked(_ value: any EcoreValue, for attribute: EAttribute, in className: String?)
@@ -497,13 +524,18 @@ enum ATLValueConversion {
         let isInteger = value is any BinaryInteger
         let isReal = value is any BinaryFloatingPoint || value is Decimal
         switch kind {
-        case .integer where isInteger, .real where isReal, .boolean where value is Bool,
-            .string where value is String:
+        case .integer where isInteger, .boolean where value is Bool, .string where value is String:
             return value
+        case .real where isReal:
+            if value is Double { return value }
+            guard value is EBigDecimal, widenedRealTypes.contains(typeName), let real = EcoreNumber.double(value)
+            else { return value }
+            return real
         case .real where isInteger:
             guard widenedRealTypes.contains(typeName), let integer = value as? any BinaryInteger else {
                 return value
             }
+            if value is EBigInteger, let real = EcoreNumber.double(value) { return real }
             return Double(integer)
         default:
             throw ATLExecutionError.typeError(
@@ -545,8 +577,15 @@ enum ATLValueConversion {
     /// Finds the literal of an enumeration that a value denotes.
     ///
     /// A string denotes a literal by its name or, failing that, by its literal
-    /// text; an integer denotes the literal with that value. The literal name
-    /// is returned.
+    /// text; an integer of any precision denotes the literal with that value. The
+    /// literal name is returned.
+    ///
+    /// - Parameters:
+    ///   - value: The value.
+    ///   - enumeration: The enumeration.
+    /// - Returns: The name of the literal.
+    /// - Throws: ``ATLExecutionError/invalidEnumerationLiteral(_:)`` when the value denotes
+    ///   no literal of the enumeration.
     private static func literal(_ value: any EcoreValue, in enumeration: EEnum) throws
         -> any EcoreValue
     {
@@ -556,7 +595,9 @@ enum ATLValueConversion {
                 return match.name
             }
         }
-        if let number = value as? Int, let literal = enumeration.getLiteral(value: number) {
+        if let number = (value as? Int) ?? (value as? EBigInteger).flatMap({ EcoreNumber.int($0) }),
+            let literal = enumeration.getLiteral(value: number)
+        {
             return literal.name
         }
         let known = enumeration.literals.map(\.name).joined(separator: ", ")

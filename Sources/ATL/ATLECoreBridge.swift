@@ -72,6 +72,10 @@ extension ATLExpression {
 
 extension ATLLiteralExpression {
     /// Convert ATL literal to ECore literal expression.
+    ///
+    /// An arbitrary precision integer within the range of `Int` becomes an integer literal.
+    ///
+    /// - Returns: The ECore literal expression.
     func toECoreExpression() -> ECoreExpression {
         guard let value = value else {
             return .literal(value: .null)
@@ -95,6 +99,8 @@ extension ATLLiteralExpression {
             if let stringValue = value as? String {
                 return .literal(value: .string(stringValue))
             } else if let intValue = value as? Int {
+                return .literal(value: .int(intValue))
+            } else if let integer = value as? EBigInteger, let intValue = EcoreNumber.int(integer) {
                 return .literal(value: .int(intValue))
             } else if let boolValue = value as? Bool {
                 return .literal(value: .boolean(boolValue))
@@ -506,6 +512,8 @@ extension ATLHelperWrapper {
 extension ECoreExpressionValue {
     /// Create an ECore expression value from an ATL value.
     ///
+    /// An arbitrary precision integer within the range of `Int` becomes an integer value.
+    ///
     /// - Parameter atlValue: ATL value to convert
     /// - Returns: Equivalent ECore expression value
     public static func from(_ atlValue: Any?) -> ECoreExpressionValue {
@@ -531,6 +539,8 @@ extension ECoreExpressionValue {
             if let stringValue = value as? String {
                 return .string(stringValue)
             } else if let intValue = value as? Int {
+                return .int(intValue)
+            } else if let integer = value as? EBigInteger, let intValue = EcoreNumber.int(integer) {
                 return .int(intValue)
             } else if let boolValue = value as? Bool {
                 return .boolean(boolValue)
