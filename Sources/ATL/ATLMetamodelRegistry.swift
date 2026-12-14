@@ -36,6 +36,8 @@ public struct ATLMetamodelRegistry: Sendable {
 
     private var packagesByNamespaceURI: [String: EPackage] = [:]
     private var packagesByName: [String: EPackage] = [:]
+    /// Explicit groups of root packages, indexed by the spelling used in an ATL header.
+    private var groups: [String: [EPackage]] = [:]
     private let resolver: Resolver?
 
     /// Creates a registry from packages.
@@ -72,6 +74,30 @@ public struct ATLMetamodelRegistry: Sendable {
     public mutating func register(_ package: EPackage, nsURI: String? = nil) {
         packagesByNamespaceURI[nsURI ?? package.nsURI] = package
         packagesByName[package.name] = package
+    }
+
+    /// Registers a family of root packages under one ATL metamodel name.
+    ///
+    /// Each root and its subpackages are also available by namespace URI.
+    /// A later registration of the same family replaces its list of roots.
+    /// An empty list removes the explicit group.
+    ///
+    /// - Parameters:
+    ///   - packages: The roots, in document order.
+    ///   - name: The name used after the colon in an ATL model declaration.
+    public mutating func register(packages: [EPackage], named name: String) {
+        groups[name] = packages.isEmpty ? nil : packages
+        for package in packages.flatMap(\.allPackages) { register(package) }
+    }
+
+    /// Finds the root packages bound to a metamodel name.
+    ///
+    /// Explicit groups take precedence over individual package names.
+    ///
+    /// - Parameter name: The metamodel name in the module header.
+    /// - Returns: The registered roots or an empty list when no name matches.
+    public func packages(named name: String) -> [EPackage] {
+        groups[name] ?? package(named: name).map { [$0] } ?? []
     }
 
     /// Finds a package by namespace URI.

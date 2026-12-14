@@ -76,8 +76,11 @@ enum ATLLanguage {
             + "which the Eclipse ATL EMFTVM provides"
     }
 
+    /// The separator of package names and the classifier within a metamodel.
+    static let packageSeparator = "::"
+
     /// The operators made of two characters, which the lexer must try before single characters.
-    static let multiCharacterOperators: [String] = ["<>", "<=", "<-", ">=", "->", rangeSeparator]
+    static let multiCharacterOperators: [String] = ["<>", "<=", "<-", ">=", "->", rangeSeparator, packageSeparator]
 
     /// Every operator, whether it is made of one or of several characters.
     static let operators: Set<String> = Set(multiCharacterOperators).union([

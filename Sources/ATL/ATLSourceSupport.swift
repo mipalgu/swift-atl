@@ -92,8 +92,11 @@ struct ATLDirectives {
     /// Metamodel names bound to file paths.
     var paths: [String: String] = [:]
 
-    /// Metamodel names bound to namespace URIs.
-    var namespaceURIs: [String: String] = [:]
+    /// The last namespace URI specified for each name.
+    var namespaceURIs: [String: String] { namespaceBindings.compactMapValues(\.last) }
+
+    /// All namespace directives of each metamodel, in document order.
+    var namespaceBindings: [String: [String]] = [:]
 
     /// The metamodel names bound by `@path` or `@nsURI` directives, in order of first appearance.
     var metamodelNames: [String] = []
@@ -110,9 +113,9 @@ struct ATLDirectives {
     mutating func record(comment: String) {
         let trimmed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         if let body = Self.body(of: trimmed, directive: ATLLanguage.Directive.path) {
-            recordBinding(body, into: \.paths)
+            recordBinding(body, namespace: false)
         } else if let body = Self.body(of: trimmed, directive: ATLLanguage.Directive.namespaceURI) {
-            recordBinding(body, into: \.namespaceURIs, reportingErrors: true)
+            recordBinding(body, namespace: true)
         } else if let body = Self.body(of: trimmed, directive: ATLLanguage.Directive.parameter) {
             recordParameter(body)
         }
@@ -123,20 +126,28 @@ struct ATLDirectives {
         return String(comment.dropFirst(directive.count + 1))
     }
 
-    private mutating func recordBinding(
-        _ body: String, into keyPath: WritableKeyPath<ATLDirectives, [String: String]>,
-        reportingErrors: Bool = false
-    ) {
+    /// Records a metamodel directive, retaining namespace order within each group.
+    ///
+    /// - Parameters:
+    ///   - body: A metamodel name and a value separated by an equals sign.
+    ///   - namespace: Whether the value is a namespace URI.
+    private mutating func recordBinding(_ body: String, namespace: Bool) {
         let components = body.split(separator: "=", maxSplits: 1)
         guard components.count == 2 else {
-            if reportingErrors {
+            if namespace {
                 errors.append("Malformed directive '\(body)': expected Name=value")
             }
             return
         }
         let name = String(components[0]).trimmingCharacters(in: .whitespacesAndNewlines)
         let value = String(components[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-        self[keyPath: keyPath][name] = value
+        if namespace {
+            if namespaceBindings[name]?.contains(value) != true {
+                namespaceBindings[name, default: []].append(value)
+            }
+        } else {
+            paths[name] = value
+        }
         if !metamodelNames.contains(name) { metamodelNames.append(name) }
     }
 

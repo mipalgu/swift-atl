@@ -61,19 +61,69 @@ public struct ATLModule: Sendable, Equatable, Hashable {
     /// and debugging purposes during transformation execution.
     public let name: String
 
-    /// Source metamodels indexed by their namespace aliases.
+    /// The first root package of each source model. See also ``sourcePackages``.
     ///
     /// Source metamodels define the structure of input models that will be transformed.
     /// Each metamodel is associated with an alias used in ATL expressions for type
     /// references and navigation operations.
     public let sourceMetamodels: OrderedDictionary<String, EPackage>
 
-    /// Target metamodels indexed by their namespace aliases.
+    /// The first root package of each target model. See also ``targetPackages``.
     ///
     /// Target metamodels define the structure of output models that will be created
     /// during transformation execution. Each metamodel is associated with an alias
     /// used in ATL rules for element creation and property assignment.
     public let targetMetamodels: OrderedDictionary<String, EPackage>
+
+    /// Additional root packages of each metamodel, keyed by the declared metamodel name.
+    var packageGroups: [String: [EPackage]] = [:]
+
+    /// Every source package by model alias, with children following each parent in depth-first order.
+    ///
+    /// Register these packages when loading a source model that uses several namespaces.
+    public var sourcePackages: OrderedDictionary<String, [EPackage]> {
+        packageLists(source: true)
+    }
+
+    /// Every target package by model alias, in the order used by the source packages.
+    ///
+    /// The classifier of a target pattern determines which package creates the object.
+    public var targetPackages: OrderedDictionary<String, [EPackage]> {
+        packageLists(source: false)
+    }
+
+    /// Returns the grouped packages of each model in declaration order.
+    ///
+    /// - Parameter source: Whether to enumerate input or output models.
+    /// - Returns: The aliases and their packages, including all nested packages.
+    private func packageLists(source: Bool) -> OrderedDictionary<String, [EPackage]> {
+        let models = source ? sourceMetamodels : targetMetamodels
+        return OrderedDictionary(uniqueKeysWithValues: models.map { alias, first in
+            (alias, roots(for: alias, first: first).flatMap(\.allPackages))
+        })
+    }
+
+    /// Finds the roots of a binding while respecting an explicitly rebound first package.
+    ///
+    /// - Parameters:
+    ///   - alias: The model alias.
+    ///   - first: The first package of the current binding.
+    /// - Returns: All roots, or just the replacement package after rebinding.
+    func roots(for alias: String, first: EPackage) -> [EPackage] {
+        let name = declaredMetamodelNames[alias] ?? first.name
+        guard let packages = packageGroups[name], packages.first?.id == first.id else { return [first] }
+        return packages
+    }
+
+    /// Keeps package families when a module copy retains their first root.
+    ///
+    /// - Parameter groups: The families indexed by their declared metamodel names.
+    /// - Returns: A copy of the module with the given package bindings.
+    func withPackageGroups(_ groups: [String: [EPackage]]) -> ATLModule {
+        var result = self
+        result.packageGroups = groups
+        return result
+    }
 
     /// Helper functions indexed by their names.
     ///
@@ -236,7 +286,7 @@ public struct ATLModule: Sendable, Equatable, Hashable {
             origin: origin,
             queryBody: queryBody,
             isRefining: isRefining
-        )
+        ).withPackageGroups(packageGroups)
     }
 
     /// Returns a copy of this module with the given declared parameters.
@@ -257,7 +307,7 @@ public struct ATLModule: Sendable, Equatable, Hashable {
             origin: origin,
             queryBody: queryBody,
             isRefining: isRefining
-        )
+        ).withPackageGroups(packageGroups)
     }
 
     /// Returns a copy of this module in or out of refining mode.
@@ -286,7 +336,7 @@ public struct ATLModule: Sendable, Equatable, Hashable {
             origin: origin,
             queryBody: queryBody,
             isRefining: isRefining
-        )
+        ).withPackageGroups(packageGroups)
     }
 
     /// Returns a copy of this unit whose source models are the given models.
@@ -334,7 +384,7 @@ public struct ATLModule: Sendable, Equatable, Hashable {
             origin: origin,
             queryBody: queryBody,
             isRefining: isRefining
-        )
+        ).withPackageGroups(packageGroups)
     }
 
     // MARK: - Metamodel Lookup
@@ -368,20 +418,18 @@ public struct ATLModule: Sendable, Equatable, Hashable {
     /// metamodel of the module, is not Ecore itself, and declares a classifier called
     /// `EObject`. Every other type name, including an unqualified `EObject`, gives `false`.
     ///
-    /// - Parameter typeName: A type name, such as `MM!EObject`.
+    /// - Parameter typeName: A type name, such as `MM!EObject` or `MM!core::EObject`.
     /// - Returns: `true` when the type name denotes a class that its metamodel declares.
     public func declaresOwnEObject(_ typeName: String) -> Bool {
-        guard ATLTypeMatching.baseName(typeName) == EcoreClassifier.eObject.rawValue,
+        let path = ATLTypeMatching.baseName(typeName)
+        guard path.components(separatedBy: ATLLanguage.packageSeparator).last == EcoreClassifier.eObject.rawValue,
             let separator = typeName.firstIndex(of: ATLLanguage.metamodelSeparator)
         else { return false }
-        let metamodelName = String(typeName[..<separator]).trimmingCharacters(in: .whitespaces)
-        let metamodel =
-            sourceAlias(forMetamodel: metamodelName).flatMap { sourceMetamodels[$0] }
-            ?? targetAlias(forMetamodel: metamodelName).flatMap { targetMetamodels[$0] }
-        guard let metamodel else { return false }
-        return !ATLTypeMatching.isUniversal(
-            ATLTypeMatching.eClass(named: EcoreClassifier.eObject.rawValue, in: metamodel)
-                ?? ATLTypeMatching.universalEObject)
+        let name = String(typeName[..<separator]).trimmingCharacters(in: .whitespaces)
+        let binding = sourceAlias(forMetamodel: name).flatMap { lookup($0, source: true) }
+            ?? targetAlias(forMetamodel: name).flatMap { lookup($0, source: false) }
+        guard let type = try? binding?.resolve(path)?.type else { return false }
+        return !ATLTypeMatching.isUniversal(type)
     }
 
     private static func alias(
@@ -413,8 +461,8 @@ public struct ATLModule: Sendable, Equatable, Hashable {
 
     public static func == (lhs: ATLModule, rhs: ATLModule) -> Bool {
         return lhs.name == rhs.name
-            && areMetamodelsEqual(lhs.sourceMetamodels, rhs.sourceMetamodels)
-            && areMetamodelsEqual(lhs.targetMetamodels, rhs.targetMetamodels)
+            && areMetamodelsEqual(lhs.sourcePackages, rhs.sourcePackages)
+            && areMetamodelsEqual(lhs.targetPackages, rhs.targetPackages)
             && lhs.helpers.keys == rhs.helpers.keys
             && lhs.helpers.allSatisfy { key, lhsHelper in
                 if let rhsHelper = rhs.helpers[key] {
@@ -435,13 +483,11 @@ public struct ATLModule: Sendable, Equatable, Hashable {
         hasher.combine(sourceMetamodels.keys.sorted())
         hasher.combine(targetMetamodels.keys.sorted())
         // Hash metamodel content semantically
-        for (key, package) in sourceMetamodels.sorted(by: { $0.key < $1.key }) {
-            hasher.combine(key)
-            hashEPackageSemantics(package, into: &hasher)
-        }
-        for (key, package) in targetMetamodels.sorted(by: { $0.key < $1.key }) {
-            hasher.combine(key)
-            hashEPackageSemantics(package, into: &hasher)
+        for bindings in [sourcePackages, targetPackages] {
+            for (key, packages) in bindings.sorted(by: { $0.key < $1.key }) {
+                hasher.combine(key)
+                for package in packages { hashEPackageSemantics(package, into: &hasher) }
+            }
         }
         for (key, helper) in helpers.sorted(by: { $0.key < $1.key }) {
             hasher.combine(key)
@@ -473,18 +519,14 @@ public enum ATLUnitKind: String, Sendable, Hashable, CaseIterable {
 
 /// Compare two metamodel dictionaries for semantic equality.
 private func areMetamodelsEqual(
-    _ lhs: OrderedDictionary<String, EPackage>,
-    _ rhs: OrderedDictionary<String, EPackage>
+    _ lhs: OrderedDictionary<String, [EPackage]>,
+    _ rhs: OrderedDictionary<String, [EPackage]>
 ) -> Bool {
     guard lhs.count == rhs.count else { return false }
-
-    for (key, lhsPackage) in lhs {
-        guard let rhsPackage = rhs[key] else { return false }
-        if !areEPackagesEqual(lhsPackage, rhsPackage) {
-            return false
-        }
+    return lhs.allSatisfy { key, packages in
+        guard let other = rhs[key] else { return false }
+        return packages.elementsEqual(other, by: areEPackagesEqual)
     }
-    return true
 }
 
 /// Compare two EPackages for semantic equality (ignoring unique IDs).

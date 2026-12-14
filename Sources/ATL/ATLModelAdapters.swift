@@ -56,10 +56,27 @@ public struct ATLSourceModel: IModel {
     ///   - alias: Model alias for identification
     ///   - metamodel: Associated metamodel package
     public init(resource: Resource, alias: String, metamodel: EPackage) {
+        self.init(resource: resource, alias: alias, metamodel: metamodel, roots: [metamodel])
+    }
+
+    /// Associates all packages of a model with its reference model.
+    ///
+    /// - Parameters:
+    ///   - resource: The model objects.
+    ///   - alias: The name of the model.
+    ///   - metamodel: Its first root package.
+    ///   - roots: All root packages in declaration order.
+    init(resource: Resource, alias: String, metamodel: EPackage, roots: [EPackage]) {
         self.resource = resource
         self.alias = alias
         self.metamodel = metamodel
-        self.referenceModel = EcoreReferenceModel(rootPackage: metamodel, resource: resource)
+        let lookup = ATLPackageLookup(roots: roots)
+        let first = EcoreReferenceModel(rootPackage: metamodel, resource: resource)
+        if lookup.isFamily {
+            self.referenceModel = ATLFamilyReferenceModel(first: first, lookup: lookup)
+        } else {
+            self.referenceModel = first
+        }
     }
 
     /// Creates a new element of the specified type.
@@ -84,7 +101,7 @@ public struct ATLSourceModel: IModel {
     /// - Returns: OrderedSet of element UUIDs matching the type
     public func getElementsByType(_ type: EClass) async -> OrderedSet<EUUID> {
         // Check cache first
-        let cacheKey = type.name
+        let cacheKey = type.id
         if let cached = await typeCache.get(cacheKey) {
             return cached
         }
@@ -173,6 +190,15 @@ public struct ATLTargetModel: IModel {
     /// Type cache for performance optimisation.
     private let typeCache = TypeCache()
 
+    /// Locates the package with the requested classifier identity.
+    ///
+    /// - Parameter type: The class the target model must instantiate.
+    /// - Returns: The owning package, or nil if the class is outside the binding.
+    private func owner(of type: EClass) -> EPackage? {
+        let packages = (referenceModel as? ATLFamilyReferenceModel)?.lookup.roots.flatMap(\.allPackages) ?? [metamodel]
+        return packages.first { package in package.eClassifiers.contains { $0.id == type.id } }
+    }
+
     /// Element creation tracking.
     private let createdElements = CreatedElementTracker()
 
@@ -183,10 +209,27 @@ public struct ATLTargetModel: IModel {
     ///   - alias: Model alias for identification
     ///   - metamodel: Associated metamodel package
     public init(resource: Resource, alias: String, metamodel: EPackage) {
+        self.init(resource: resource, alias: alias, metamodel: metamodel, roots: [metamodel])
+    }
+
+    /// Associates all packages of a model with its reference model.
+    ///
+    /// - Parameters:
+    ///   - resource: The model objects.
+    ///   - alias: The name of the model.
+    ///   - metamodel: Its first root package.
+    ///   - roots: All root packages in declaration order.
+    init(resource: Resource, alias: String, metamodel: EPackage, roots: [EPackage]) {
         self.resource = resource
         self.alias = alias
         self.metamodel = metamodel
-        self.referenceModel = EcoreReferenceModel(rootPackage: metamodel, resource: resource)
+        let lookup = ATLPackageLookup(roots: roots)
+        let first = EcoreReferenceModel(rootPackage: metamodel, resource: resource)
+        if lookup.isFamily {
+            self.referenceModel = ATLFamilyReferenceModel(first: first, lookup: lookup)
+        } else {
+            self.referenceModel = first
+        }
     }
 
     /// Creates a new element of the specified type.
@@ -195,11 +238,11 @@ public struct ATLTargetModel: IModel {
             throw ECoreExecutionError.readOnlyModel
         }
 
-        guard metamodel.eClassifiers.contains(where: { ($0 as? EClass)?.id == metaElement.id }) else {
+        guard let owner = owner(of: metaElement) else {
             throw ATLModelError.typeNotInMetamodel(metaElement.name, alias)
         }
 
-        let factory = metamodel.eFactoryInstance
+        let factory = owner.eFactoryInstance
         return factory.create(metaElement)
     }
 
@@ -219,7 +262,7 @@ public struct ATLTargetModel: IModel {
     /// - Returns: OrderedSet of element UUIDs matching the type
     public func getElementsByType(_ type: EClass) async -> OrderedSet<EUUID> {
         // Check cache first
-        let cacheKey = type.name
+        let cacheKey = type.id
         if let cached = await typeCache.get(cacheKey) {
             return cached
         }
@@ -248,11 +291,11 @@ public struct ATLTargetModel: IModel {
     /// - Returns: Created element
     /// - Throws: `ATLModelError` if creation fails
     public func createElement(_ type: EClass) async throws -> any EObject {
-        guard metamodel.eClassifiers.contains(where: { ($0 as? EClass)?.id == type.id }) else {
+        guard let owner = owner(of: type) else {
             throw ATLModelError.typeNotInMetamodel(type.name, alias)
         }
 
-        let factory = metamodel.eFactoryInstance
+        let factory = owner.eFactoryInstance
         let element = factory.create(type)
 
         // Add to resource
@@ -262,7 +305,7 @@ public struct ATLTargetModel: IModel {
         await createdElements.add(element.id)
 
         // Invalidate type cache
-        await typeCache.invalidate(type.name)
+        await typeCache.clear()
 
         return element
     }
@@ -275,9 +318,7 @@ public struct ATLTargetModel: IModel {
         await resource.add(element)
         await createdElements.add(element.id)
 
-        if let eClass = element.eClass as? EClass {
-            await typeCache.invalidate(eClass.name)
-        }
+        await typeCache.clear()
     }
 
     /// Remove an element from this model.
@@ -288,9 +329,7 @@ public struct ATLTargetModel: IModel {
         await resource.remove(element)
         await createdElements.remove(element.id)
 
-        if let eClass = element.eClass as? EClass {
-            await typeCache.invalidate(eClass.name)
-        }
+        await typeCache.clear()
     }
 
     /// Get statistics about element creation.
@@ -318,18 +357,14 @@ public struct ATLTargetModel: IModel {
 
 /// Thread-safe type cache for performance optimisation.
 private actor TypeCache {
-    private var cache: [String: OrderedSet<EUUID>] = [:]
+    private var cache: [EUUID: OrderedSet<EUUID>] = [:]
 
-    func get(_ key: String) -> OrderedSet<EUUID>? {
+    func get(_ key: EUUID) -> OrderedSet<EUUID>? {
         return cache[key]
     }
 
-    func set(_ key: String, _ value: OrderedSet<EUUID>) {
+    func set(_ key: EUUID, _ value: OrderedSet<EUUID>) {
         cache[key] = value
-    }
-
-    func invalidate(_ key: String) {
-        cache.removeValue(forKey: key)
     }
 
     func clear() {
@@ -415,7 +450,8 @@ public struct ATLModelAdapterFactory {
                 models[alias] = ATLSourceModel(
                     resource: resource,
                     alias: alias,
-                    metamodel: metamodel
+                    metamodel: metamodel,
+                    roots: context.module.roots(for: alias, first: metamodel)
                 )
             }
         }
@@ -436,7 +472,8 @@ public struct ATLModelAdapterFactory {
                 models[alias] = ATLTargetModel(
                     resource: resource,
                     alias: alias,
-                    metamodel: metamodel
+                    metamodel: metamodel,
+                    roots: context.module.roots(for: alias, first: metamodel)
                 )
             }
         }
@@ -466,4 +503,60 @@ public struct ATLModelAdapterFactory {
 
         return models
     }
+}
+
+/// A read-only reference model over the package roots of a single ATL model.
+///
+/// All packages contribute classifiers. The first root satisfies the single-root
+/// accessor of the Ecore execution interface.
+private struct ATLFamilyReferenceModel: IReferenceModel {
+    /// The reference model of the primary package.
+    let first: EcoreReferenceModel
+    /// The classifier lookup shared with rule matching.
+    let lookup: ATLPackageLookup
+    /// The primary package.
+    var rootPackage: EPackage { first.rootPackage }
+    /// The associated model resource.
+    var resource: Resource { first.resource }
+    /// The reference model describes itself.
+    var referenceModel: any IReferenceModel { self }
+    /// The model is initially read-only.
+    var isTarget = false
+
+    /// Resolves a package path or unique classifier name.
+    ///
+    /// - Parameter name: The classifier name within the family.
+    /// - Returns: The unique classifier, or nil for an absent or ambiguous name.
+    func getClassifier(_ name: String) -> (any EClassifier)? {
+        try? lookup.owner(of: name)?.classifier
+    }
+
+    /// Searches each package for names containing a pattern.
+    ///
+    /// - Parameter pattern: The substring to search for.
+    /// - Returns: Matching classifiers in package order.
+    func getClassifiers(matching pattern: String) -> [any EClassifier] {
+        lookup.roots.flatMap(\.allPackages).flatMap(\.eClassifiers).filter { $0.name.contains(pattern) }
+    }
+
+    /// Refuses instance creation in the reference model.
+    ///
+    /// - Parameter metaElement: The requested type.
+    /// - Returns: No object, as this model is read-only.
+    /// - Throws: A read-only model error.
+    func createElement(ofType metaElement: EClass) throws -> any EObject {
+        throw ECoreExecutionError.readOnlyModel
+    }
+
+    /// Lists instances in the reference model.
+    ///
+    /// - Parameter metaElement: The requested type.
+    /// - Returns: An empty set because reference models contain declarations.
+    func getElementsByType(_ metaElement: EClass) async -> OrderedSet<EUUID> { [] }
+
+    /// Tests whether an instance belongs to this reference model.
+    ///
+    /// - Parameter object: The instance to test.
+    /// - Returns: False because the declarations are not instances of this model.
+    func isModelOf(_ object: any EObject) async -> Bool { false }
 }

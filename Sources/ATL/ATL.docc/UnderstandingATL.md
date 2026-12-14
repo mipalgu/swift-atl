@@ -58,6 +58,33 @@ A registry can also be built from a table of namespace URIs, or given a resolver
 for namespace URIs that it does not hold. Type references such as `Ecore!EClass` use the
 name from the module header, which need not equal the name of the bound package.
 
+### Binding Several Packages to One Name
+
+A metamodel can include several root packages and their descendants.
+Use a single Ecore document with multiple roots, repeat `@nsURI` for the
+same metamodel name, or supply the roots together with
+``ATLMetamodelRegistry/register(packages:named:)``.
+
+```swift
+var registry = ATLMetamodelRegistry()
+registry.register(packages: [core, chart], named: "Family")
+let parser = ATLParser(options: .standard)
+let module = try await parser.parse(url, metamodelRegistry: registry)
+```
+
+In `Family!chart::events::Signal`, the first name after `!` is a root
+package, followed by a subpackage and the classifier. When only one
+package declares `Signal`, `Family!Signal` is sufficient. The parser
+reports ambiguous or missing classifiers and checks that each pattern
+names a class of the corresponding source or target metamodel.
+
+A rule matching `Family!core::State` also matches a subtype declared in
+`chart` if the subtype inherits from that class. An unrelated class
+`Family!chart::State` has a separate extent. When loading model instances,
+register the packages from ``ATLModule/sourcePackages`` or
+``ATLModule/targetPackages`` with the resource set so that the objects and
+the ATL module use the same classifiers.
+
 ### Metamodel Paths
 
 A `-- @path Name=Name.ecore` directive in the header names the file of a metamodel. A

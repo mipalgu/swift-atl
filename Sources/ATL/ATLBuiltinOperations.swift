@@ -883,18 +883,16 @@ enum ATLBuiltinOperations {
         var found: [any EcoreValue] = []
         var classFound = false
         for (alias, isSource) in aliases {
-            let package =
-                isSource
-                ? context.module.sourceMetamodels[alias] : context.module.targetMetamodels[alias]
-            guard let package, let eClass = ATLTypeMatching.eClass(named: className, in: package) else { continue }
+            guard let lookup = context.module.lookup(alias, source: isSource),
+                let eClass = try lookup.resolve(className)?.type else { continue }
             classFound = true
             let resource = isSource ? context.getSource(alias) : context.getTarget(alias)
             guard let resource else { continue }
             if context.dependencyRecorder.isRecording {
-                context.recordExtent(className, isSource: isSource)
+                context.recordExtent(eClass.name, isSource: isSource)
             }
             found.append(
-                contentsOf: await ATLTypeMatching.instances(of: eClass, in: resource).map { $0 as any EcoreValue })
+                contentsOf: await ATLTypeMatching.instances(of: eClass, in: resource, byIdentity: lookup.requiresIdentity(className)).map { $0 as any EcoreValue })
         }
         guard classFound else {
             throw ATLExecutionError.typeError("Class '\(className)' not found in the metamodels of the module")
@@ -1068,17 +1066,15 @@ enum ATLTypeOperations {
         case ("oclIsKindOf", 1):
             let name = try await typeName(arguments[0], context)
             return ATLBuiltinResult(
-                value: ATLTypeMatching.isKind(
-                    receiver, of: name, declaredEObject: context.module.declaresOwnEObject(name)))
+                value: try context.module.typeDistance(of: receiver, to: name) != nil)
         case ("oclIsTypeOf", 1):
             let name = try await typeName(arguments[0], context)
             return ATLBuiltinResult(
-                value: ATLTypeMatching.isType(
-                    receiver, of: name, declaredEObject: context.module.declaresOwnEObject(name)))
+                value: try context.module.typeDistance(of: receiver, to: name) == 0)
         case ("oclAsType", 1):
             let name = try await typeName(arguments[0], context)
             return ATLBuiltinResult(
-                value: try cast(receiver, to: name, declaredEObject: context.module.declaresOwnEObject(name)))
+                value: try cast(receiver, to: name, module: context.module))
         case ("oclType", 0):
             return ATLBuiltinResult(value: modelType(of: receiver))
         default:
@@ -1114,11 +1110,10 @@ enum ATLTypeOperations {
     /// - Parameters:
     ///   - value: The value, or `nil` for the undefined value.
     ///   - typeName: The (possibly qualified) name of the type.
-    ///   - declaredEObject: Whether a type name `EObject` names a class that its metamodel
-    ///     declares for itself rather than Ecore's `EObject`.
+    ///   - module: The bindings used to resolve package-qualified classes.
     /// - Returns: The cast value, or `nil` for the undefined value.
     /// - Throws: ``ATLExecutionError/typeError(_:)`` when the value does not conform to the type.
-    private static func cast(_ value: (any EcoreValue)?, to typeName: String, declaredEObject: Bool) throws
+    private static func cast(_ value: (any EcoreValue)?, to typeName: String, module: ATLModule) throws
         -> (any EcoreValue)?
     {
         guard let value else { return nil }
@@ -1132,7 +1127,7 @@ enum ATLTypeOperations {
         {
             return ATLNumbers.exactReal(value)
         }
-        guard ATLTypeMatching.isKind(value, of: typeName, declaredEObject: declaredEObject) else {
+        guard try module.typeDistance(of: value, to: typeName) != nil else {
             throw ATLExecutionError.typeError(
                 "Cannot cast a value of type '\(ATLTypeMatching.typeName(of: value))' to '\(typeName)'")
         }

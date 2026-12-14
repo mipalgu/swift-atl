@@ -182,10 +182,12 @@ enum ATLTypeMatching {
     /// - Parameters:
     ///   - type: The class whose instances to list.
     ///   - resource: The model to search.
+    ///   - byIdentity: Whether a package family requires identity-based conformance.
     /// - Returns: The objects of `resource` whose class conforms to `type`.
-    static func instances(of type: EClass, in resource: Resource) async -> [any EObject] {
+    static func instances(of type: EClass, in resource: Resource, byIdentity: Bool = false) async -> [any EObject] {
         await resource.getAllObjectsIncludingContents().filter { object in
-            (object.eClass as? EClass).map { conforms($0, to: type) } ?? false
+            guard let actual = object.eClass as? EClass else { return false }
+            return byIdentity ? actual.conforms(to: type) : conforms(actual, to: type)
         }
     }
 

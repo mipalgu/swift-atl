@@ -557,7 +557,7 @@ public final class ATLIncrementalTransformation {
                 let components = pattern.type.split(separator: ATLLanguage.metamodelSeparator).map(String.init)
                 guard components.count == 2,
                     let alias = module.targetAlias(forMetamodel: components[0]),
-                    let eClass = module.targetMetamodels[alias]?.getClassifier(components[1]) as? EClass
+                    let eClass = try? module.lookup(alias, source: false)?.resolve(components[1])?.type
                 else { continue }
                 for binding in pattern.bindings {
                     if let reference = eClass.getStructuralFeature(name: binding.property) as? EReference,
@@ -842,11 +842,13 @@ public final class ATLIncrementalTransformation {
     private func rematch(_ position: Int, affectedGuards: Set<MatchKey>) async throws -> (Int, Bool) {
         let context = machine.executionContext
         var lists: [[any EObject]] = []
-        for (alias, eClass) in patternClasses[position] {
+        for (index, (alias, eClass)) in patternClasses[position].enumerated() {
             guard let resource = context.getSource(alias) else {
                 throw ATLExecutionError.invalidOperation("Source model '\(alias)' not found")
             }
-            lists.append(await ATLTypeMatching.instances(of: eClass, in: resource))
+            let type = rules[position].rule.sourcePatterns[index].type
+            let strict = context.module.lookup(alias, source: true)?.requiresIdentity(type) == true
+            lists.append(await ATLTypeMatching.instances(of: eClass, in: resource, byIdentity: strict))
         }
         var tuples: [[any EObject]] = [[]]
         for instances in lists {

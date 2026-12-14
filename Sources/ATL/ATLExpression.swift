@@ -1344,20 +1344,20 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
         }
 
         // Get the module to access metamodels
-        guard let sourceMetamodel = context.module.sourceMetamodels[modelAlias] else {
+        guard let lookup = context.module.lookup(modelAlias, source: true) else {
             throw ATLExecutionError.invalidOperation("Source metamodel '\(modelAlias)' not found")
         }
 
         // Find the specified class in the metamodel
-        guard let eClass = ATLTypeMatching.eClass(named: className, in: sourceMetamodel) else {
+        guard let eClass = try lookup.resolve(className)?.type else {
             throw ATLExecutionError.typeError(
                 "Class '\(className)' not found in metamodel '\(modelAlias)'"
             )
         }
 
         // Get all instances of this class from the source resource
-        if context.dependencyRecorder.isRecording { context.recordExtent(className, isSource: true) }
-        let instances = await ATLTypeMatching.instances(of: eClass, in: sourceResource)
+        if context.dependencyRecorder.isRecording { context.recordExtent(eClass.name, isSource: true) }
+        let instances = await ATLTypeMatching.instances(of: eClass, in: sourceResource, byIdentity: lookup.requiresIdentity(className))
 
         // Return an EcoreValueArray containing all instances
         return EcoreValueArray(instances.map { $0 as any EcoreValue })
@@ -1545,8 +1545,7 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
         guard let typeName = typeName as? String else {
             throw ATLExecutionError.typeError("oclIsKindOf() requires String type name argument")
         }
-        return ATLTypeMatching.isKind(
-            receiverValue, of: typeName, declaredEObject: context.module.declaresOwnEObject(typeName))
+        return try context.module.typeDistance(of: receiverValue, to: typeName) != nil
     }
 
     /// Handles `notEmpty()`, returns `true` when the collection or string is non-empty.

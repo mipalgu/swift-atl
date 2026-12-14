@@ -141,6 +141,46 @@ let vm = ATLVirtualMachine(module: module, options: .standard)
 vm.clock = .fixed(1_700_000_000_000)
 ```
 
+## Using a metamodel with several packages
+
+A metamodel name can stand for the root packages of an Ecore document and
+their subpackages. Use the name from the module header, followed by `!`,
+the package path from a root and the classifier name. The separator between
+parts of the path is `::`.
+
+```atl
+module Translate;
+create OUT : Family from IN : Family;
+
+rule TranslateState {
+    from s : Family!core::State
+    to t : Family!chart::State
+}
+```
+
+If only one package declares `Composite`, `Family!Composite` is sufficient.
+When several declare `State`, qualify it as above. A nested classifier
+might be `Family!chart::events::Signal`. The parser reports missing and
+ambiguous names in these bindings. Subtypes from another package match
+through their declared supertypes.
+
+Supply the roots as a group when the packages are available in Swift.
+
+```swift
+var registry = ATLMetamodelRegistry()
+registry.register(packages: [core, chart], named: "Family")
+let module = try await ATLParser(options: .standard).parse(url, metamodelRegistry: registry)
+for package in module.sourcePackages["IN"] ?? [] {
+    await resourceSet.registerMetamodel(package, uri: package.nsURI)
+}
+```
+
+Alternatively, put `-- @path Family=Family.ecore` above the module, or give
+one `-- @nsURI Family=...` directive per registered root. The order of roots
+follows the document or the directives. `sourcePackages` and `targetPackages`
+include nested packages after their parent, in depth-first order.
+`sourceMetamodels` and `targetMetamodels` retain the first root per alias.
+
 ## Documentation
 
 The [ATL documentation](https://mipalgu.github.io/swift-atl/documentation/atl/) covers

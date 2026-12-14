@@ -200,6 +200,9 @@ public actor ATLParser {
             boundAliases: registryBinding.aliases
         )
 
+        if let problem = parser.typeDiagnostics(in: module).first {
+            throw ATLParseError.invalidSyntax(problem.message)
+        }
         return module
     }
 
@@ -260,6 +263,7 @@ public actor ATLParser {
             }
             diagnostics += unboundMetamodelDiagnostics(
                 of: bound, ranges: syntax.metamodelRanges, document: name)
+            diagnostics += syntax.typeDiagnostics(in: bound)
             module = bound
         }
 
@@ -323,6 +327,7 @@ public actor ATLParser {
         continueAfterErrors: Bool
     ) throws -> (module: ATLModule, aliases: Set<String>) {
         var boundAliases: Set<String> = []
+        var groups = module.packageGroups
 
         func bound(_ metamodels: OrderedDictionary<String, EPackage>) throws
             -> OrderedDictionary<String, EPackage>
@@ -330,19 +335,23 @@ public actor ATLParser {
             var result = metamodels
             for (alias, placeholder) in metamodels {
                 let name = placeholder.name
-                if let nsURI = directives.namespaceURIs[name] {
-                    guard let package = registry.package(nsURI: nsURI) else {
+                let roots: [EPackage]
+                if let namespaces = directives.namespaceBindings[name] {
+                    roots = namespaces.compactMap { registry.package(nsURI: $0) }
+                    guard roots.count == namespaces.count else {
                         if continueAfterErrors { continue }
                         throw ATLParseError.metamodelNotFound(
-                            "No metamodel is registered for nsURI '\(nsURI)' (metamodel '\(name)')")
+                            "No metamodel is registered for nsURI '\(namespaces.joined(separator: ", "))' (metamodel '\(name)')")
                     }
-                    result[alias] = package
-                    boundAliases.insert(alias)
-                } else if directives.paths[name] == nil, let package = registry.package(named: name)
-                {
-                    result[alias] = package
-                    boundAliases.insert(alias)
+                } else if directives.paths[name] == nil {
+                    roots = registry.packages(named: name)
+                } else {
+                    continue
                 }
+                guard let first = roots.first else { continue }
+                result[alias] = first
+                groups[name] = roots
+                boundAliases.insert(alias)
             }
             return result
         }
@@ -350,7 +359,7 @@ public actor ATLParser {
         let source = try bound(module.sourceMetamodels)
         let target = try bound(module.targetMetamodels)
         guard !boundAliases.isEmpty else { return (module, boundAliases) }
-        return (module.withMetamodels(source: source, target: target), boundAliases)
+        return (module.withMetamodels(source: source, target: target).withPackageGroups(groups), boundAliases)
     }
 
     /// Loads all metamodels specified by @path directives and replaces dummy metamodels.
@@ -369,6 +378,7 @@ public actor ATLParser {
             print("[ATL]   Search paths: \(searchPaths)")
         }
 
+        var groups = module.packageGroups
         var sourceMetamodels = module.sourceMetamodels
         var targetMetamodels = module.targetMetamodels
 
@@ -389,13 +399,13 @@ public actor ATLParser {
                     print("[ATL]   Found path directive: '\(metamodel.name)' -> '\(filePath)'")
                 }
 
-                if let loadedPackage = try await loadMetamodel(
-                    name: metamodel.name,
-                    from: filePath,
-                    relativeTo: baseURL,
-                    searchPaths: searchPaths
-                ) {
-                    sourceMetamodels[alias] = loadedPackage
+                if let cached = groups[metamodel.name]?.first {
+                    sourceMetamodels[alias] = cached
+                } else if let roots = try await loadMetamodel(
+                    name: metamodel.name, from: filePath, relativeTo: baseURL, searchPaths: searchPaths
+                ), let first = roots.first {
+                    groups[metamodel.name] = roots
+                    sourceMetamodels[alias] = first
                 } else {
                     let errorMsg = "Failed to load source metamodel '\(metamodel.name)' from '\(filePath)'. Check that the file exists and the metamodel path is correct."
                     if continueAfterErrors {
@@ -432,13 +442,13 @@ public actor ATLParser {
                     print("[ATL]   Found path directive: '\(metamodel.name)' -> '\(filePath)'")
                 }
 
-                if let loadedPackage = try await loadMetamodel(
-                    name: metamodel.name,
-                    from: filePath,
-                    relativeTo: baseURL,
-                    searchPaths: searchPaths
-                ) {
-                    targetMetamodels[alias] = loadedPackage
+                if let cached = groups[metamodel.name]?.first {
+                    targetMetamodels[alias] = cached
+                } else if let roots = try await loadMetamodel(
+                    name: metamodel.name, from: filePath, relativeTo: baseURL, searchPaths: searchPaths
+                ), let first = roots.first {
+                    groups[metamodel.name] = roots
+                    targetMetamodels[alias] = first
                 } else {
                     let errorMsg = "Failed to load target metamodel '\(metamodel.name)' from '\(filePath)'. Check that the file exists and the metamodel path is correct."
                     if continueAfterErrors {
@@ -489,7 +499,7 @@ public actor ATLParser {
         }
 
         // Return new module with loaded metamodels
-        return module.withMetamodels(source: sourceMetamodels, target: targetMetamodels)
+        return module.withMetamodels(source: sourceMetamodels, target: targetMetamodels).withPackageGroups(groups)
     }
 
     /// The paths, relative to a search directory, under which a workspace path is looked up.
@@ -522,8 +532,8 @@ public actor ATLParser {
     ///   - filePath: The file path from the @path directive
     ///   - baseURL: The URL of the ATL file (for resolving relative paths)
     ///   - searchPaths: Array of directory paths to search for metamodel files
-    /// - Returns: The loaded EPackage, or nil if loading fails
-    private func loadMetamodel(name metamodelName: String, from filePath: String, relativeTo baseURL: URL, searchPaths: [String]) async throws -> EPackage? {
+    /// - Returns: The root packages in document order, or nil if loading fails
+    private func loadMetamodel(name metamodelName: String, from filePath: String, relativeTo baseURL: URL, searchPaths: [String]) async throws -> [EPackage]? {
         if debug {
             print("[ATL] loadMetamodel: Loading '\(metamodelName)' from '\(filePath)'")
             print("[ATL]   Base URL: \(baseURL)")
@@ -586,8 +596,8 @@ public actor ATLParser {
             }
 
             do {
-                // Use EPackage initializer to load the .ecore file
-                let package = try await EPackage(url: resolved, enableDebugging: debug)
+                let roots = try await EPackage.rootPackages(url: resolved, enableDebugging: debug)
+                guard let package = roots.first else { continue }
                 if debug {
                     print("[ATL] Loaded metamodel '\(metamodelName)' from: \(resolved.path)")
                     print("[ATL]   Package name: '\(package.name)', nsURI: '\(package.nsURI)', nsPrefix: '\(package.nsPrefix)')")
@@ -603,7 +613,7 @@ public actor ATLParser {
                     print("[ATL] Warning: Package has no classifiers, may indicate parsing failure")
                 }
 
-                return package
+                return roots
             } catch {
                 if debug {
                     print("[ATL] Failed to load metamodel from: \(resolved.path) - \(error)")
@@ -670,6 +680,25 @@ private class ATLSyntaxParser {
 
     /// The ranges of the metamodel names in the `create` statement.
     private(set) var metamodelRanges: [String: SourceRange] = [:]
+
+    /// Qualified type expressions and their original locations for checking after binding.
+    private var references: [SourceRange: (type: String, use: ATLTypeUse)] = [:]
+
+    /// Checks package paths and class names after the metamodels are available.
+    ///
+    /// - Parameter module: The module bound to its root packages.
+    /// - Returns: Diagnostics in source order for references that cannot be resolved.
+    func typeDiagnostics(in module: ATLModule) -> [SourceDiagnostic] {
+        references.sorted { $0.key.start.utf8Offset < $1.key.start.utf8Offset }.compactMap { range, reference in
+            do {
+                _ = try module.checkedType(reference.type, use: reference.use)
+                return nil
+            } catch {
+                return SourceDiagnostic(severity: .error, code: ATLDiagnosticCode.invalidSyntax.rawValue,
+                    message: error.localizedDescription, range: range, document: filename)
+            }
+        }
+    }
 
     private var pendingOutline: ATLOutlineHeader?
     private var errorRangeOverride: SourceRange?
@@ -1115,7 +1144,34 @@ private class ATLSyntaxParser {
         return parameters
     }
 
-    private func parseTypeExpression() throws -> String {
+    /// Reads the package path and classifier following a metamodel separator.
+    ///
+    /// - Parameters:
+    ///   - name: The metamodel name in the source.
+    ///   - use: The kind of declaration in which the reference occurs.
+    /// - Returns: A complete type reference, including its metamodel.
+    /// - Throws: A syntax error for an empty name or an incomplete path.
+    private func qualifiedType(in name: String, use: ATLTypeUse = .expression) throws -> String {
+        let start = position - 2
+        var components: [String] = []
+        repeat {
+            switch currentToken()?.type {
+            case .identifier(let part), .keyword(let part): components.append(part)
+            default: throw ATLParseError.invalidSyntax("Expected classifier or package name after '!' or '::'")
+            }
+            advance()
+        } while consumeOperator(ATLLanguage.packageSeparator)
+        let type = name + String(ATLLanguage.metamodelSeparator) + components.joined(separator: ATLLanguage.packageSeparator)
+        references[coveredRange(from: start)] = (type, use)
+        return type
+    }
+
+    /// Reads an ATL type, retaining the role of each model classifier.
+    ///
+    /// - Parameter use: The kind of declaration being parsed.
+    /// - Returns: The full type name as it appears in ATL.
+    /// - Throws: A syntax error for an incomplete type.
+    private func parseTypeExpression(use: ATLTypeUse = .annotation) throws -> String {
         guard let typeToken = currentToken() else {
             throw ATLParseError.invalidSyntax("Expected type expression but reached end of input")
         }
@@ -1130,20 +1186,7 @@ private class ATLSyntaxParser {
             {
                 advance()
 
-                guard let classToken = currentToken() else {
-                    throw ATLParseError.invalidSyntax("Expected class name after '!'")
-                }
-
-                let className: String
-                switch classToken.type {
-                case .identifier(let name), .keyword(let name):
-                    className = name
-                default:
-                    throw ATLParseError.invalidSyntax("Expected class name after '!'")
-                }
-                advance()
-
-                return "\(typeName)!\(className)"
+                return try qualifiedType(in: typeName, use: use)
             }
 
             // Handle generic types like Sequence(Type), Set(Type), etc.
@@ -1226,7 +1269,7 @@ private class ATLSyntaxParser {
         guard consumeOperator(":") else {
             throw ATLParseError.invalidSyntax("Expected ':' after source variable name")
         }
-        let type = try parseTypeExpression()
+        let type = try parseTypeExpression(use: .source)
 
         // Parse optional guard condition in parentheses
         var `guard`: (any ATLExpression)? = nil
@@ -1266,7 +1309,7 @@ private class ATLSyntaxParser {
         guard consumeOperator(":") else {
             throw ATLParseError.invalidSyntax("Expected ':' after target variable name")
         }
-        let type = try parseTypeExpression()
+        let type = try parseTypeExpression(use: .target)
 
         if let token = currentToken(), case .identifier(let word) = token.type,
             word == ATLLanguage.UnsupportedKeyword.distinct
@@ -1821,15 +1864,8 @@ private class ATLSyntaxParser {
             if let currentTok = currentToken(), case .operator(let op) = currentTok.type, op == "!"
             {
                 advance()  // consume '!'
-                guard let typeToken = currentToken(),
-                    case .identifier(let typeName) = typeToken.type
-                else {
-                    throw ATLParseError.invalidSyntax(
-                        "Expected type name after '!' in metamodel-qualified type")
-                }
-                advance()  // consume type name
                 return ATLTypeLiteralExpression(
-                    typeName: "\(name)!\(typeName)", origin: origin(from: start))
+                    typeName: try qualifiedType(in: name), origin: origin(from: start))
             }
 
             // Check for function call

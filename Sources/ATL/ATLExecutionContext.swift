@@ -782,18 +782,10 @@ public final class ATLExecutionContext: Sendable {
             throw ATLExecutionError.runtimeError("Target model '\(modelAlias)' not found")
         }
 
-        // Find the EClass for the type
-        let eClass = try findEClass(name: typeName, in: modelAlias)
-
-        // Get the target metamodel for this model alias
-        guard let targetMetamodel = module.targetMetamodels[modelAlias] else {
-            throw ATLExecutionError.invalidOperation(
-                "No target metamodel found for model '\(modelAlias)'")
+        guard let owner = try module.lookup(modelAlias, source: false)?.resolve(typeName) else {
+            throw ATLExecutionError.typeError("Class '\(typeName)' not found in model '\(modelAlias)'")
         }
-
-        // Create the element using the factory
-        let factory = targetMetamodel.eFactoryInstance
-        let element = factory.create(eClass)
+        let element = owner.package.eFactoryInstance.create(owner.type)
 
         // Add element to target resource directly
         // Command stack integration would need a proper container object
@@ -1080,34 +1072,14 @@ public final class ATLExecutionContext: Sendable {
     }
 
     /// Find an EClass by name.
-    private func findEClass(name: String, in modelAlias: String? = nil) throws -> EClass {
-        // If a model alias is provided, look only in that metamodel
-        if let modelAlias = modelAlias {
-            if let metamodel = module.targetMetamodels[modelAlias] {
-                if let eClass = metamodel.getClassifier(name) as? EClass {
-                    return eClass
-                }
-            } else if let metamodel = module.sourceMetamodels[modelAlias] {
-                if let eClass = metamodel.getClassifier(name) as? EClass {
-                    return eClass
-                }
-            }
-            throw ATLExecutionError.typeError("Class '\(name)' not found in model '\(modelAlias)'")
+    private func findEClass(name: String) throws -> EClass {
+        if let checked = try module.checkedType(name) { return checked }
+        for alias in module.targetMetamodels.keys {
+            if let type = try module.lookup(alias, source: false)?.resolve(name)?.type { return type }
         }
-
-        // Otherwise, search all target metamodels first, then source metamodels
-        for metamodel in module.targetMetamodels.values {
-            if let eClass = metamodel.getClassifier(name) as? EClass {
-                return eClass
-            }
+        for alias in module.sourceMetamodels.keys {
+            if let type = try module.lookup(alias, source: true)?.resolve(name)?.type { return type }
         }
-
-        for metamodel in module.sourceMetamodels.values {
-            if let eClass = metamodel.getClassifier(name) as? EClass {
-                return eClass
-            }
-        }
-
         throw ATLExecutionError.typeError("Unknown type: \(name)")
     }
 

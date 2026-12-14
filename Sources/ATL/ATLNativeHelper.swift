@@ -135,8 +135,7 @@ extension ATLExecutionContext {
                 continue
             }
             guard let receiver,
-                let distance = ATLTypeMatching.distance(
-                    of: receiver, to: contextType, declaredEObject: module.declaresOwnEObject(contextType)),
+                let distance = try? module.typeDistance(of: receiver, to: contextType),
                 includingOclAny || distance < ATLTypeMatching.anyDistance
             else { continue }
             if best == nil || distance < best!.distance { best = (candidate, distance) }

@@ -553,6 +553,9 @@ public final class ATLVirtualMachine {
         ) { sub, base in
             let subClass = try self.sourceClass(forType: sub.type).eClass
             let baseClass = try self.sourceClass(forType: base.type).eClass
+            if try module.checkedType(sub.type) != nil || module.checkedType(base.type) != nil {
+                return subClass.conforms(to: baseClass)
+            }
             return ATLTypeMatching.conforms(subClass, to: baseClass)
         }
     }
@@ -579,10 +582,10 @@ public final class ATLVirtualMachine {
             throw ATLExecutionError.invalidOperation(
                 "No source model found for metamodel '\(metamodelName)'")
         }
-        guard let sourceMetamodel = module.sourceMetamodels[modelAlias] else {
+        guard let lookup = module.lookup(modelAlias, source: true) else {
             throw ATLExecutionError.invalidOperation("Source metamodel '\(modelAlias)' not found")
         }
-        guard let eClass = ATLTypeMatching.eClass(named: sourceClassName, in: sourceMetamodel) else {
+        guard let eClass = try lookup.resolve(sourceClassName)?.type else {
             throw ATLExecutionError.typeError(
                 "Class '\(sourceClassName)' not found in metamodel '\(metamodelName)'"
             )
@@ -715,7 +718,8 @@ public final class ATLVirtualMachine {
             guard let resource = executionContext.getSource(alias) else {
                 throw ATLExecutionError.invalidOperation("Source model '\(alias)' not found")
             }
-            instanceLists.append(await ATLTypeMatching.instances(of: eClass, in: resource))
+            let strict = module.lookup(alias, source: true)?.requiresIdentity(pattern.type) == true
+            instanceLists.append(await ATLTypeMatching.instances(of: eClass, in: resource, byIdentity: strict))
         }
 
         var tuples: [[any EObject]] = [[]]
@@ -951,8 +955,11 @@ public final class ATLVirtualMachine {
             let components = pattern.type.split(
                 separator: ATLLanguage.metamodelSeparator, omittingEmptySubsequences: false)
             guard components.count == 2 else { return false }
+            guard module.targetAlias(forMetamodel: String(components[0])) == targetAlias else { return false }
+            if let lookup = module.lookup(targetAlias, source: false), lookup.requiresIdentity(pattern.type) {
+                return (try? lookup.resolve(String(components[1]))?.type.id) == sourceClass.id
+            }
             return String(components[1]) == sourceClass.name
-                && module.targetAlias(forMetamodel: String(components[0])) == targetAlias
         }
     }
 
