@@ -1446,9 +1446,40 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
     /// The error for a negative exponent of `power()`.
     private static let negativeExponent = ATLExecutionError.typeError("power() requires non-negative exponent")
 
-    /// The magnitude below which a `Double` holds every integer exactly.
-    private static let exactDoubleIntegerLimit = Double(
-        sign: .plus, exponent: Double.Exponent(Double.significandBitCount + 1), significand: 1)
+    /// Raises an `Int` to a non-negative `Int` power using exact integer arithmetic.
+    ///
+    /// Returns `nil` on the first overflow so the caller can promote to arbitrary precision.
+    ///
+    /// - Parameters:
+    ///   - base: The integer base.
+    ///   - exponent: The non-negative integer exponent.
+    /// - Returns: The exact power as an `Int`, or `nil` when the result lies beyond `Int`.
+    private static func exactIntPower(_ base: Int, _ exponent: Int) -> Int? {
+        if exponent == 0 { return 1 }
+        switch base {
+        case 0: return 0
+        case 1: return 1
+        case -1: return exponent & 1 == 0 ? 1 : -1
+        default: break
+        }
+        var result = 1
+        var factor = base
+        var remaining = exponent
+        while remaining > 0 {
+            if remaining & 1 != 0 {
+                let (product, overflow) = result.multipliedReportingOverflow(by: factor)
+                guard !overflow else { return nil }
+                result = product
+            }
+            remaining >>= 1
+            if remaining > 0 {
+                let (squared, overflow) = factor.multipliedReportingOverflow(by: factor)
+                guard !overflow else { return nil }
+                factor = squared
+            }
+        }
+        return result
+    }
 
     /// Handles `power(exponent)`, an Integer raised to a non-negative Integer power.
     ///
@@ -1482,9 +1513,8 @@ public struct ATLMethodCallExpression: ATLExpression, Sendable, Equatable, Hasha
             throw Self.negativeExponent
         }
 
-        let power = pow(Double(base), Double(exponent))
-        if Swift.abs(power) < Self.exactDoubleIntegerLimit, let integer = Int(exactly: power) {
-            return integer
+        if let exact = Self.exactIntPower(base, exponent) {
+            return exact
         }
         return try ATLNumbers.power(base, exponent)
     }

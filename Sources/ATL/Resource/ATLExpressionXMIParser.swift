@@ -96,6 +96,22 @@ public struct ATLExpressionXMIParser {
         return value
     }
 
+    /// Gets a required non-empty attribute value from an element.
+    ///
+    /// - Parameters:
+    ///   - name: The attribute name.
+    ///   - element: The XML element.
+    /// - Returns: The non-empty attribute value.
+    /// - Throws: ``ExpressionParseError/missingAttribute(_:)`` when the attribute is absent,
+    ///   or ``ExpressionParseError/invalidXML(_:)`` when its value is empty.
+    private func requiredNonEmptyAttribute(_ name: String, from element: XElement) throws -> String {
+        let value = try requiredAttribute(name, from: element)
+        guard !value.isEmpty else {
+            throw ExpressionParseError.invalidXML("Attribute '\(name)' must not be empty")
+        }
+        return value
+    }
+
     /// Finds first child element with given name.
     private func child(_ name: String, in element: XElement) -> XElement? {
         return element.children(name).first
@@ -132,7 +148,7 @@ public struct ATLExpressionXMIParser {
         } else if type.contains("OclUndefinedExp") {
             return parseUndefined()
         } else if type.contains("EnumLiteralExp") {
-            return ATLEnumLiteralExpression(name: try requiredAttribute("name", from: element))
+            return ATLEnumLiteralExpression(name: try requiredNonEmptyAttribute("name", from: element))
         } else if type.contains("TypeExp") {
             return try parseTypeLiteral(element)
         } else if type.contains("NavigationOrAttributeCallExp") {
@@ -165,7 +181,7 @@ public struct ATLExpressionXMIParser {
     // MARK: - Literal Expression Parsers
 
     private func parseVariable(_ element: XElement) throws -> ATLVariableExpression {
-        let varName = try requiredAttribute("varName", from: element)
+        let varName = try requiredNonEmptyAttribute("varName", from: element)
         return ATLVariableExpression(name: varName)
     }
 
@@ -203,14 +219,14 @@ public struct ATLExpressionXMIParser {
     }
 
     private func parseTypeLiteral(_ element: XElement) throws -> ATLTypeLiteralExpression {
-        let typeName = try requiredAttribute("typeName", from: element)
+        let typeName = try requiredNonEmptyAttribute("typeName", from: element)
         return ATLTypeLiteralExpression(typeName: typeName)
     }
 
     // MARK: - Navigation Expression Parser
 
     private func parseNavigation(_ element: XElement) throws -> ATLNavigationExpression {
-        let name = try requiredAttribute("name", from: element)
+        let name = try requiredNonEmptyAttribute("name", from: element)
 
         guard let sourceElement = try childExpression("source", in: element) else {
             throw ExpressionParseError.missingAttribute("Missing source for navigation")
@@ -262,7 +278,7 @@ public struct ATLExpressionXMIParser {
     }
 
     private func parseHelperCall(_ element: XElement) throws -> ATLHelperCallExpression {
-        let helperName = try requiredAttribute("helperName", from: element)
+        let helperName = try requiredNonEmptyAttribute("helperName", from: element)
 
         // Parse arguments
         let argumentElements = Array(element.children("arguments"))
@@ -413,6 +429,9 @@ public struct ATLExpressionXMIParser {
         guard let variableElement = child("variable", in: element),
               let varName = attribute("name", from: variableElement) else {
             throw ExpressionParseError.missingAttribute("Missing variable in LetExp")
+        }
+        guard !varName.isEmpty else {
+            throw ExpressionParseError.invalidXML("Attribute 'name' in LetExp variable must not be empty")
         }
 
         let varType = attribute("type", from: variableElement)

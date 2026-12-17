@@ -58,7 +58,7 @@ public struct ATLXMIParser {
 
         let builder = ATLXMIModuleBuilder()
         for root in document.children {
-            builder.visit(root)
+            try builder.visit(root)
         }
 
         guard let module = builder.module else {
@@ -88,15 +88,15 @@ private final class ATLXMIModuleBuilder {
 
     // MARK: - Traversal
 
-    func visit(_ element: XElement) {
-        didStart(element)
+    func visit(_ element: XElement) throws {
+        try didStart(element)
         for child in element.children {
-            visit(child)
+            try visit(child)
         }
-        didEnd(element)
+        try didEnd(element)
     }
 
-    private func didStart(_ element: XElement) {
+    private func didStart(_ element: XElement) throws {
         let elementName = element.name
         let attributeDict = element
 
@@ -122,21 +122,24 @@ private final class ATLXMIModuleBuilder {
             }
 
         case "helpers":
-            parseHelper(attributes: attributeDict)
+            try parseHelper(attributes: attributeDict)
 
         case "elements":
-            parseElement(attributes: attributeDict)
+            try parseElement(attributes: attributeDict)
 
         default:
             break
         }
     }
 
-    private func didEnd(_ element: XElement) {
+    private func didEnd(_ element: XElement) throws {
         let elementName = element.name
         if elementName == "atl:Module" || elementName == "Module" {
             // Module parsing complete - construct the ATL module
             if let name = moduleName {
+                guard !name.isEmpty else {
+                    throw ATLResourceError.parsingError("Module name must not be empty")
+                }
                 // Ensure we have at least one source and target metamodel
                 if sourceMetamodels.isEmpty {
                     sourceMetamodels["IN"] = EPackage(name: "DefaultSource", nsURI: "http://default.source")
@@ -159,8 +162,11 @@ private final class ATLXMIModuleBuilder {
 
     // MARK: - Helper Parsing
 
-    private func parseHelper(attributes: XElement) {
+    private func parseHelper(attributes: XElement) throws {
         guard let name = attributes["name"] else { return }
+        guard !name.isEmpty else {
+            throw ATLResourceError.parsingError("Helper name must not be empty")
+        }
 
         // For now, create a minimal helper placeholder
         // Full helper parsing with expressions will be added later
@@ -177,12 +183,15 @@ private final class ATLXMIModuleBuilder {
 
     // MARK: - Element (Rule) Parsing
 
-    private func parseElement(attributes: XElement) {
+    private func parseElement(attributes: XElement) throws {
         guard let type = attributes["xsi:type"] ?? attributes["type"],
               let name = attributes["name"]
         else { return }
 
         if type.contains("MatchedRule") {
+            guard !name.isEmpty else {
+                throw ATLResourceError.parsingError("Rule name must not be empty")
+            }
             // Create a placeholder matched rule
             // Full rule parsing with patterns will be added later
             let rule = ATLMatchedRule(
@@ -203,6 +212,9 @@ private final class ATLXMIModuleBuilder {
             matchedRules.append(rule)
 
         } else if type.contains("CalledRule") || type.contains("LazyRule") {
+            guard !name.isEmpty else {
+                throw ATLResourceError.parsingError("Rule name must not be empty")
+            }
             // Create a placeholder called rule
             let rule = ATLCalledRule(
                 name: name,
