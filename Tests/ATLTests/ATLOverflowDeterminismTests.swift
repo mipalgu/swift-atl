@@ -27,14 +27,72 @@ struct ATLOverflowDeterminismTests {
         value
     }
 
+    /// The largest integer whose square lies within the range of `Int`.
+    ///
+    /// The root is found by a binary search in integer arithmetic, which compares each
+    /// candidate with `Int.max` divided by the candidate so that no square is formed that
+    /// could overflow.
+    nonisolated static let intMaxSquareRoot: Int = {
+        var low = 1
+        var high = 1 << (Int.bitWidth / 2)
+        while low < high {
+            let candidate = low + (high - low + 1) / 2
+            if candidate <= Int.max / candidate {
+                low = candidate
+            } else {
+                high = candidate - 1
+            }
+        }
+        return low
+    }()
+
+    /// A power of two exponent that a `Double` cannot hold together with its odd successor.
+    ///
+    /// The exponent is two to the number of significand bits of a `Double` plus one, the
+    /// first point beyond which a `Double` no longer holds every integer, where `Int` reaches
+    /// that far, and otherwise the largest power of two that leaves room for two successors
+    /// within the range of `Int`.
+    nonisolated static let largePowerOfTwoExponent =
+        1 << Swift.min(Double.significandBitCount + 1, Int.bitWidth - 2)
+
+    /// The number of magnitude bits of `Int`, the exponent of two just beyond `Int.max`.
+    nonisolated static let intMagnitudeBits = Int.bitWidth - 1
+
+    /// The largest exponent for which a power of a base lies within the range of `Int`.
+    ///
+    /// - Parameter base: The base, whose magnitude is at least two.
+    /// - Returns: The largest exponent whose power of `base` an `Int` holds.
+    nonisolated static func largestIntExponent(of base: Int) -> Int {
+        var exponent = 0
+        var power = 1
+        while true {
+            let (next, overflow) = power.multipliedReportingOverflow(by: base)
+            if overflow { return exponent }
+            power = next
+            exponent += 1
+        }
+    }
+
+    /// Bases and exponents whose powers lie around the precision of a `Double` and the range
+    /// of `Int`, including the squares on either side of the integer square root of `Int.max`.
+    nonisolated static let powerComparisonCases: [(base: Int, exponent: Int)] = [
+        (2, 52), (2, 53), (2, 54), (2, intMagnitudeBits - 1), (2, intMagnitudeBits),
+        (-2, 52), (-2, 53), (-2, intMagnitudeBits - 1), (-2, intMagnitudeBits), (-2, intMagnitudeBits + 1),
+        (3, 33), (3, 34), (3, largestIntExponent(of: 3)), (3, largestIntExponent(of: 3) + 1),
+        (-3, largestIntExponent(of: 3)), (-3, largestIntExponent(of: 3) + 1),
+        (5, 23), (7, 20), (10, 16), (10, largestIntExponent(of: 10)), (10, largestIntExponent(of: 10) + 1),
+        (intMaxSquareRoot, 2), (intMaxSquareRoot + 1, 2),
+        (Int.max, 1), (Int.max, 2), (Int.min, 1), (Int.min, 2),
+    ]
+
     // MARK: - Power
 
     @Test(
         "power() with unit and boundary bases and exponents beyond Double precision is exact",
         arguments: [
             (-1, Int.max, -1),
-            (-1, (1 << 53) + 1, -1),
-            (-1, (1 << 53) + 2, 1),
+            (-1, largePowerOfTwoExponent + 1, -1),
+            (-1, largePowerOfTwoExponent + 2, 1),
             (-1, Int.max - 1, 1),
             (-1, 0, 1),
             (1, Int.max, 1),
@@ -65,21 +123,25 @@ struct ATLOverflowDeterminismTests {
     }
 
     @Test(
-        "power() matches ATLNumbers.power in value and dynamic type across [2^52, 2^63) and past Int.max",
-        arguments: [
-            (2, 52), (2, 53), (2, 54), (2, 62), (2, 63),
-            (-2, 52), (-2, 53), (-2, 62), (-2, 63), (-2, 64),
-            (3, 33), (3, 34), (3, 39), (3, 40), (-3, 39), (-3, 40),
-            (5, 23), (7, 20), (10, 16), (10, 18), (10, 19),
-            (3_037_000_499, 2), (3_037_000_500, 2),
-            (Int.max, 1), (Int.max, 2), (Int.min, 1), (Int.min, 2),
-        ])
+        "power() matches ATLNumbers.power in value and dynamic type across Double precision and past Int.max",
+        arguments: powerComparisonCases)
     func powerMatchesExactPathInValueAndType(base: Int, exponent: Int) async throws {
         let actual = try #require(
             try await BigNumbers.evaluate("a.power(b)", [Self.runtime(base), Self.runtime(exponent)]))
         let expected = try ATLNumbers.power(Self.runtime(base), Self.runtime(exponent))
         #expect(EcoreNumber.compare(actual, expected) == .orderedSame)
         #expect(ObjectIdentifier(type(of: actual)) == ObjectIdentifier(type(of: expected)))
+    }
+
+    @Test("power() keeps the square of the integer square root of Int.max an Int and promotes its successor's")
+    func powerAtIntSquareRootBoundary() async throws {
+        let root = Self.intMaxSquareRoot
+        #expect(!root.multipliedReportingOverflow(by: root).overflow)
+        #expect((root + 1).multipliedReportingOverflow(by: root + 1).overflow)
+        #expect(try await BigNumbers.evaluate("a.power(b)", [Self.runtime(root), Self.runtime(2)]) as? Int == root * root)
+        try BigNumbers.expectNormalisedInteger(
+            try await BigNumbers.evaluate("a.power(b)", [Self.runtime(root + 1), Self.runtime(2)]),
+            "\(EBigInteger(root + 1) * EBigInteger(root + 1))")
     }
 
     // MARK: - Arithmetic, division, remainder, square, abs, isEven
@@ -144,7 +206,7 @@ struct ATLOverflowDeterminismTests {
     @Test(
         "longValue() reports non-finite and out-of-range Reals and converts boundary Reals",
         arguments: [
-            Double.nan, .infinity, -.infinity, 9223372036854775808.0, -1e30, 1e30,
+            Double.nan, .infinity, -.infinity, -Double(Int.min), -1e30, 1e30,
         ])
     func longValueOutOfRange(value: Double) async throws {
         await #expect {
@@ -183,9 +245,10 @@ struct ATLOverflowDeterminismTests {
         #expect(try await BigNumbers.evaluate("a.floor()", [minReal]) as? Int == Int.min)
         #expect(try await BigNumbers.evaluate("a.round()", [minReal]) as? Int == Int.min)
 
-        let justAboveMax = Self.runtime(9_223_372_036_854_775_808.0)
-        BigNumbers.expectInteger(try await BigNumbers.evaluate("a.floor()", [justAboveMax]), "9223372036854775808")
-        BigNumbers.expectInteger(try await BigNumbers.evaluate("a.round()", [justAboveMax]), "9223372036854775808")
+        let justAboveMax = Self.runtime(-Double(Int.min))
+        let justAboveMaxDigits = "\(EBigInteger(Int.max) + 1)"
+        BigNumbers.expectInteger(try await BigNumbers.evaluate("a.floor()", [justAboveMax]), justAboveMaxDigits)
+        BigNumbers.expectInteger(try await BigNumbers.evaluate("a.round()", [justAboveMax]), justAboveMaxDigits)
 
         let belowMin = Self.runtime(-1_180_591_620_717_411_303_424.0)
         BigNumbers.expectInteger(try await BigNumbers.evaluate("a.floor()", [belowMin]), "-1180591620717411303424")
@@ -327,25 +390,27 @@ struct ATLOverflowDeterminismTests {
 
     @Test("String, lexer, parameter and XMI integer parsing handle out-of-range values without trapping")
     func numberParsingBoundaries() async throws {
+        let aboveMax = "\(EBigInteger(Int.max) + 1)"
+        let belowMin = "\(EBigInteger(Int.min) - 1)"
         #expect(try await BigNumbers.evaluate("a.toInteger()", [Self.runtime("\(Int.max)")]) as? Int == Int.max)
         #expect(try await BigNumbers.evaluate("a.toInteger()", [Self.runtime("\(Int.min)")]) as? Int == Int.min)
-        #expect(try await BigNumbers.evaluate("a.toInteger()", [Self.runtime("9223372036854775808")]) == nil)
-        #expect(try await BigNumbers.evaluate("a.toInteger()", [Self.runtime("-9223372036854775809")]) == nil)
+        #expect(try await BigNumbers.evaluate("a.toInteger()", [Self.runtime(aboveMax)]) == nil)
+        #expect(try await BigNumbers.evaluate("a.toInteger()", [Self.runtime(belowMin)]) == nil)
         #expect((try await BigNumbers.evaluate("a.toReal()", [Self.runtime("1e400")]) as? Double)?.isInfinite == true)
 
         let param = ATLModuleParameter(name: "n", type: .integer)
         #expect(try param.value(fromText: Self.runtime("\(Int.min)")) == .integer(Int.min))
         #expect(try param.value(fromText: Self.runtime("\(Int.max)")) == .integer(Int.max))
         #expect(throws: ATLExecutionError.self) {
-            _ = try param.value(fromText: Self.runtime("9223372036854775808"))
+            _ = try param.value(fromText: Self.runtime(aboveMax))
         }
 
-        let lexed = try ATLLexer(content: Self.runtime("9223372036854775808")).tokenize()
-        #expect(lexed.first?.type == .realLiteral(9223372036854775808.0))
+        let lexed = try ATLLexer(content: Self.runtime(aboveMax)).tokenize()
+        #expect(lexed.first?.type == .realLiteral(-Double(Int.min)))
         let hugeLexed = try ATLLexer(content: Self.runtime("1e400")).tokenize()
         #expect(hugeLexed.first?.type == .realLiteral(.infinity))
 
-        let xml = #"<expression xsi:type="ocl:IntegerExp" integerSymbol="9223372036854775808"/>"#
+        let xml = #"<expression xsi:type="ocl:IntegerExp" integerSymbol="\#(aboveMax)"/>"#
         #expect(throws: Error.self) {
             _ = try ATLExpressionXMIParser().parse(Self.runtime(xml))
         }
